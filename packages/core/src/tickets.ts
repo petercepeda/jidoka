@@ -1,0 +1,110 @@
+/**
+ * Provider-neutral ticket shape and the interface a tracker adapter implements.
+ * Anything specific to one tracker lives in `extras`; core never reads it (design: decision 5).
+ */
+
+export type TicketType = 'story' | 'bug' | 'task' | 'spike' | 'epic' | 'subtask' | 'other';
+
+export interface TicketLink {
+  /** What the other ticket is to this one. */
+  relation: 'blocks' | 'blocked_by' | 'relates' | 'duplicates' | 'parent' | 'child';
+  key: string;
+  /** Provider's own done-ness for the other ticket, when known. */
+  done?: boolean;
+}
+
+export interface Ticket {
+  key: string;
+  title: string;
+  /** Plain text or markdown. Adapters convert from their native rich format without dropping words (H4). */
+  description: string;
+  type: TicketType;
+  /** Provider's own type label, kept for display. */
+  typeLabel?: string;
+  status?: string;
+  priority?: string;
+  assignee?: string;
+  parentKey?: string;
+  components: string[];
+  labels: string[];
+  links: TicketLink[];
+  estimate?: number;
+  /**
+   * Which optional fields the adapter actually asked its tracker for. A hygiene check that reads a
+   * field is judged only if the field is listed here (G3): "the ticket does not say" and "we never
+   * asked" are different findings.
+   */
+  fetched: TicketField[];
+  url?: string;
+  extras?: Record<string, unknown>;
+}
+
+export type TicketField = 'priority' | 'assignee' | 'parent' | 'components' | 'labels' | 'estimate' | 'links';
+
+export interface BacklogQuery {
+  /** Provider-specific query text, used exactly as written. */
+  raw?: string;
+  /** Provider-neutral filters an adapter translates. */
+  project?: string;
+  components?: string[];
+  limit?: number;
+}
+
+export type WriteResult = { ok: true; id?: string } | { ok: false; error: string };
+
+export interface TicketProvider {
+  readonly id: string;
+  getTicket(key: string): Promise<Ticket | undefined>;
+  searchBacklog(query: BacklogQuery): Promise<Ticket[]>;
+  /** The only three writes that exist (H1). Each caller confirms with the person first. */
+  addComment(key: string, markdown: string): Promise<WriteResult>;
+  replaceDescription(key: string, markdown: string): Promise<WriteResult>;
+  /** Existing child titles let a retry skip what already exists (H3). */
+  listSubtaskTitles(key: string): Promise<string[]>;
+  createSubtask(parentKey: string, title: string, markdown: string): Promise<WriteResult>;
+}
+
+/** In-memory provider for tests and for developing the app without a tracker. */
+export class FakeTicketProvider implements TicketProvider {
+  readonly id = 'fake';
+  readonly tickets = new Map<string, Ticket>();
+  readonly comments: { key: string; markdown: string }[] = [];
+  readonly subtasks = new Map<string, { title: string; markdown: string }[]>();
+  /** Make the Nth createSubtask call fail, to test partial failure (H3). */
+  failSubtaskAt: number | undefined;
+  private createCalls = 0;
+
+  constructor(tickets: Ticket[] = []) {
+    for (const t of tickets) this.tickets.set(t.key, t);
+  }
+
+  async getTicket(key: string) {
+    return this.tickets.get(key);
+  }
+  async searchBacklog(query: BacklogQuery) {
+    const all = [...this.tickets.values()];
+    return query.limit ? all.slice(0, query.limit) : all;
+  }
+  async addComment(key: string, markdown: string): Promise<WriteResult> {
+    if (!this.tickets.has(key)) return { ok: false, error: `no ticket ${key}` };
+    this.comments.push({ key, markdown });
+    return { ok: true };
+  }
+  async replaceDescription(key: string, markdown: string): Promise<WriteResult> {
+    const t = this.tickets.get(key);
+    if (!t) return { ok: false, error: `no ticket ${key}` };
+    t.description = markdown;
+    return { ok: true };
+  }
+  async listSubtaskTitles(key: string) {
+    return (this.subtasks.get(key) ?? []).map((s) => s.title);
+  }
+  async createSubtask(parentKey: string, title: string, markdown: string): Promise<WriteResult> {
+    this.createCalls += 1;
+    if (this.failSubtaskAt === this.createCalls) return { ok: false, error: 'simulated failure' };
+    const list = this.subtasks.get(parentKey) ?? [];
+    list.push({ title, markdown });
+    this.subtasks.set(parentKey, list);
+    return { ok: true, id: `${parentKey}-sub${list.length}` };
+  }
+}

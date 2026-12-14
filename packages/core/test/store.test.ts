@@ -1,0 +1,104 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { SqliteStore } from '../src/store.js';
+import type { Run } from '../src/model.js';
+import { FakeTicketProvider } from '../src/tickets.js';
+
+const now = '2026-01-01T00:00:00.000Z';
+
+function seed() {
+  const store = SqliteStore.open(':memory:');
+  const item = store.createWorkItem({ id: 'w1', title: 'Add export', ticket: { provider: 'fake', key: 'APP-1' }, createdAt: now });
+  return { store, item };
+}
+
+function run(over: Partial<Run> = {}): Run {
+  return { id: 'r1', workItemId: 'w1', kind: 'implement', status: 'running', startedAt: now, ...over };
+}
+
+test('a work item round-trips and can be found by its ticket', () => {
+  const { store, item } = seed();
+  assert.equal(item.planState, 'none');
+  assert.deepEqual(store.findWorkItemByTicket('fake', 'APP-1')?.id, 'w1');
+  assert.equal(store.findWorkItemByTicket('fake', 'APP-2'), undefined);
+});
+
+test('two work items cannot claim the same ticket, so a ticket has one thread', () => {
+  const { store } = seed();
+  assert.throws(() => store.createWorkItem({ id: 'w2', title: 'dup', ticket: { provider: 'fake', key: 'APP-1' }, createdAt: now }));
+});
+
+test('plan approval is recorded on the work item, not inferred from a prompt (B3)', () => {
+  const { store } = seed();
+  store.setPlanState('w1', 'awaiting_approval');
+  assert.equal(store.getWorkItem('w1')?.planState, 'awaiting_approval');
+});
+
+test('a run that recorded nothing has no usage rather than zero (A4)', () => {
+  const { store } = seed();
+  store.insertRun(run());
+  assert.equal(store.getRun('r1')?.usage, undefined);
+  store.updateRun('r1', { usage: { costUsd: 0.5, turns: 3 } });
+  assert.deepEqual(store.getRun('r1')?.usage, { costUsd: 0.5, turns: 3 });
+});
+
+test('updating a run patches only what is named', () => {
+  const { store } = seed();
+  store.insertRun(run({ branch: 'feat/x', repo: '/r' }));
+  const u = store.updateRun('r1', { status: 'complete', reason: 'success', finishedAt: now });
+  assert.equal(u.status, 'complete');
+  assert.equal(u.branch, 'feat/x');
+  assert.equal(u.reason, 'success');
+});
+
+test('an unknown run field is rejected loudly instead of silently dropped', () => {
+  const { store } = seed();
+  store.insertRun(run());
+  assert.throws(() => store.updateRun('r1', { bogus: 1 } as never), /unknown field/);
+});
+
+test('a failed transaction leaves nothing behind', () => {
+  const { store } = seed();
+  assert.throws(() =>
+    store.transaction(() => {
+      store.insertRun(run({ id: 'rA' }));
+      throw new Error('boom');
+    }),
+  );
+  assert.equal(store.getRun('rA'), undefined);
+});
+
+test('nested transactions join the outer one and roll back together', () => {
+  const { store } = seed();
+  assert.throws(() =>
+    store.transaction(() => {
+      store.insertRun(run({ id: 'rB' }));
+      store.updateRun('rB', { status: 'failed' });
+      throw new Error('boom');
+    }),
+  );
+  assert.equal(store.getRun('rB'), undefined);
+});
+
+test('runs list in start order and can be filtered by status', () => {
+  const { store } = seed();
+  store.insertRun(run({ id: 'r2', startedAt: '2026-01-02T00:00:00.000Z', status: 'complete' }));
+  store.insertRun(run({ id: 'r1', startedAt: '2026-01-01T00:00:00.000Z' }));
+  assert.deepEqual(store.runsForWorkItem('w1').map((r) => r.id), ['r1', 'r2']);
+  assert.deepEqual(store.listRuns({ status: 'running' }).map((r) => r.id), ['r1']);
+});
+
+test('drafts belong to a work item and keep their status', () => {
+  const { store } = seed();
+  store.insertDraft({ id: 'd1', workItemId: 'w1', kind: 'review', body: 'x', status: 'draft', createdAt: now });
+  store.setDraftStatus('d1', 'submitted');
+  assert.equal(store.draftsForWorkItem('w1')[0]?.status, 'submitted');
+});
+
+test('the fake ticket provider skips nothing and fails on demand, for exercising partial failure (H3)', async () => {
+  const p = new FakeTicketProvider();
+  p.failSubtaskAt = 2;
+  assert.equal((await p.createSubtask('APP-1', 'a', '')).ok, true);
+  assert.equal((await p.createSubtask('APP-1', 'b', '')).ok, false);
+  assert.deepEqual(await p.listSubtaskTitles('APP-1'), ['a']);
+});

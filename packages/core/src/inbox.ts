@@ -1,0 +1,77 @@
+import type { Draft, Run, RunKind, RunStatus, Usage, WorkItem } from './model.js';
+
+/** What the inbox needs a person to do, most urgent first. */
+export type Attention = 'needs_decision' | 'failed' | 'running' | 'idle' | 'done';
+const RANK: Record<Attention, number> = { needs_decision: 0, failed: 1, running: 2, idle: 3, done: 4 };
+
+export interface RunPoint {
+  id: string;
+  kind: RunKind;
+  status: RunStatus;
+  startedAt: string;
+  /** Absent means "never recorded", not zero (A4): charts show a gap. */
+  costUsd?: number;
+  tokensIn?: number;
+  tokensOut?: number;
+}
+
+export interface InboxRow {
+  id: string;
+  title: string;
+  ticketKey?: string;
+  attention: Attention;
+  /** One line saying why this row is where it is. */
+  reason: string;
+  planState: WorkItem['planState'];
+  runCount: number;
+  newestRun?: { id: string; kind: RunKind; status: RunStatus; startedAt: string };
+  usage?: Omit<Usage, 'turns'>;
+  series: RunPoint[];
+  pendingDrafts: number;
+  updatedAt: string;
+}
+
+export interface InboxInput { workItems: WorkItem[]; runs: Run[]; drafts: Draft[] }
+
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+
+function decide(item: WorkItem, runs: Run[], pending: number): { attention: Attention; reason: string } {
+  const newest = runs[runs.length - 1];
+  if (runs.some((r) => r.status === 'running')) return { attention: 'running', reason: 'A run is working now' };
+  if (pending > 0) return { attention: 'needs_decision', reason: `${plural(pending, 'draft')} waiting for you` };
+  if (item.planState === 'awaiting_approval') return { attention: 'needs_decision', reason: 'Plan is waiting for your approval' };
+  if (newest?.status === 'blocked') return { attention: 'needs_decision', reason: 'The last run stopped to ask you something' };
+  if (newest?.status === 'failed') return { attention: 'failed', reason: `The last run failed${newest.reason && newest.reason !== 'error' ? ` (${newest.reason.replace(/_/g, ' ')})` : ''}` };
+  if (newest?.status === 'stopped') return { attention: 'idle', reason: 'You stopped the last run' };
+  if (!newest) return { attention: 'idle', reason: 'No runs yet' };
+  return { attention: 'done', reason: 'Nothing waiting' };
+}
+
+/** Builds inbox rows from stored facts. Pure: the same data always gives the same inbox. */
+export function buildInbox(input: InboxInput): InboxRow[] {
+  const rows = input.workItems.map((item): InboxRow => {
+    const runs = input.runs.filter((r) => r.workItemId === item.id).sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id));
+    const pending = input.drafts.filter((d) => d.workItemId === item.id && d.status === 'draft').length;
+    const { attention, reason } = decide(item, runs, pending);
+    const newest = runs[runs.length - 1];
+    let usage: Omit<Usage, 'turns'> | undefined;
+    for (const r of runs) {
+      const u = r.usage;
+      if (!u) continue;
+      usage ??= {};
+      if (u.costUsd !== undefined) usage.costUsd = (usage.costUsd ?? 0) + u.costUsd;
+      if (u.tokensIn !== undefined) usage.tokensIn = (usage.tokensIn ?? 0) + u.tokensIn;
+      if (u.tokensOut !== undefined) usage.tokensOut = (usage.tokensOut ?? 0) + u.tokensOut;
+    }
+    return {
+      id: item.id, title: item.title, ...(item.ticket ? { ticketKey: item.ticket.key } : {}),
+      attention, reason, planState: item.planState, runCount: runs.length,
+      ...(newest ? { newestRun: { id: newest.id, kind: newest.kind, status: newest.status, startedAt: newest.startedAt } } : {}),
+      ...(usage ? { usage } : {}),
+      series: runs.map((r) => ({ id: r.id, kind: r.kind, status: r.status, startedAt: r.startedAt, ...(r.usage?.costUsd !== undefined ? { costUsd: r.usage.costUsd } : {}), ...(r.usage?.tokensIn !== undefined ? { tokensIn: r.usage.tokensIn } : {}), ...(r.usage?.tokensOut !== undefined ? { tokensOut: r.usage.tokensOut } : {}) })),
+      pendingDrafts: pending,
+      updatedAt: newest?.startedAt ?? item.createdAt,
+    };
+  });
+  return rows.sort((a, b) => RANK[a.attention] - RANK[b.attention] || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+}

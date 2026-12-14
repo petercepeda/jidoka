@@ -1,0 +1,113 @@
+import type { PlanState } from '../model.js';
+import type { RiskGrade } from '../risk/grade.js';
+import {
+  DEFAULT_DISCLOSURE, LABELS, LABEL_CAPS, NO_TRACKER_WRITES, QUESTIONS_BLOCK, riskFacts, ticketBlock, type TicketText,
+} from './shared.js';
+
+export interface Answer { question: string; choice: string }
+
+interface Base { baseBranch: string }
+
+export type PromptInput =
+  | ({ kind: 'implement'; ticket: TicketText; mode: 'auto' | 'plan'; planState: PlanState; answers?: Answer[] } & Base)
+  | ({ kind: 'spike'; ticket: TicketText; priorFindings?: string; followUp?: string } & Base)
+  | ({ kind: 'refine'; ticket: TicketText; priorProposal?: string; decisions?: Answer[] } & Base)
+  | ({ kind: 'decompose'; ticket: TicketText; priorProposal?: string; decisions?: Answer[] } & Base)
+  | ({ kind: 'review'; prUrl: string; ticket?: TicketText; risk: RiskGrade; disclosure?: string } & Base)
+  | ({ kind: 'reply'; prUrl: string; threads: { id: string; path?: string }[]; disclosure?: string } & Base)
+  | ({ kind: 'fix_checks'; prUrl: string; failing: string[] } & Base)
+  | ({ kind: 'address_comments'; prUrl: string; threads: { id: string; path?: string }[]; ticket?: TicketText; disclosure?: string } & Base);
+
+const answers = (a?: Answer[]) => (a?.length ? ['Decisions already made by the person:', ...a.map((x) => `- ${x.question} -> ${x.choice}`)].join('\n') : '');
+const join = (...parts: (string | undefined | false)[]) => parts.filter((p): p is string => !!p).join('\n\n');
+const threadList = (t: { id: string; path?: string }[]) => t.map((x) => `- ${x.id}${x.path ? ` (${x.path})` : ''}`).join('\n');
+
+const PROSE_CHECKOUT = (base: string) =>
+  `Read a detached checkout of the freshly fetched remote ${base} branch. Unmerged work is read only when the question is about it, and must then be labelled unmerged. Read other repositories from their own remote base branch, not from whatever their working copy has checked out. Change nothing: no branch, no commit, no pull request.`;
+
+export function buildPrompt(i: PromptInput): string {
+  switch (i.kind) {
+    case 'implement': {
+      const planFirst = i.mode === 'plan' || i.planState === 'awaiting_approval';
+      return join(
+        ticketBlock(i.ticket),
+        `Start from the freshly fetched remote ${i.baseBranch} branch, not from whatever is checked out. Keep tool bookkeeping out of the repository: never commit the tool's own directory or editor settings.`,
+        answers(i.answers),
+        planFirst
+          ? i.planState === 'awaiting_approval' && i.answers?.length
+            ? 'Answering questions is not approval of a plan. Reply with a REVISED PLAN that reflects the decisions above. Do not write code. End on a question asking whether to proceed, so this run stops for approval.'
+            : 'Plan first. Reply with your understanding, your approach and your open questions, and do not write code. End on a question asking whether to proceed, so this run stops for approval. Judge for yourself whether the ticket gives enough to go on; do not just check which fields are filled in.'
+          : 'Read the ticket and implement it. Run the project\'s own checks before finishing. Do not weaken, skip or delete a check to make it pass.',
+        NO_TRACKER_WRITES,
+        QUESTIONS_BLOCK,
+      );
+    }
+    case 'spike':
+      return join(
+        ticketBlock(i.ticket),
+        PROSE_CHECKOUT(i.baseBranch),
+        'Deliver text in this order, about 700 words overall: (1) a plain-language recommendation for whoever decides, about 150 words, with no code names; (2) the evidence, with files and line numbers, for whoever acts; (3) an explicit statement of what this did NOT establish, required even when the answer is clear. If the work is more than one piece, end with a recommended split.',
+        'Also judge the ticket: say where it asks for more than the goal needs, or prescribes a mechanism where only the outcome matters, and say whether that comes from the code or from general practice. Before settling, look for what has already been tried or decided, and name any decision your answer goes against.',
+        i.priorFindings && `Previous findings, word for word:\n<previous>\n${i.priorFindings}\n</previous>\nThis session has no memory. Reply with a COMPLETE revised version that replaces the old text, not a reply to it.${i.followUp ? `\nThe person asks: ${i.followUp}` : ''}`,
+        NO_TRACKER_WRITES,
+        QUESTIONS_BLOCK,
+      );
+    case 'refine':
+      return join(
+        ticketBlock(i.ticket),
+        PROSE_CHECKOUT(i.baseBranch),
+        'Propose better ticket text. Head your output "Proposed text", not "Findings". After each proposed line say where it comes from: STATED (in the ticket), DERIVED (from the code or its history, naming the file or commit so a reader can check), or CONVENTION (proposed because nothing says it). If none of these can fill a gap, leave it as a visible open question for the ticket\'s owner. An invented requirement gets built; a visible gap gets asked about.',
+        'Never decide what is the team\'s to decide: scope, priority, or which of two designs to take. Put those in the questions block.',
+        i.priorProposal && `Previous proposal:\n<previous>\n${i.priorProposal}\n</previous>\nReturn a COMPLETE revised proposal that replaces it.`,
+        answers(i.decisions),
+        NO_TRACKER_WRITES,
+        QUESTIONS_BLOCK,
+      );
+    case 'decompose':
+      return join(
+        ticketBlock(i.ticket),
+        PROSE_CHECKOUT(i.baseBranch),
+        'Split this ticket. Your output is parsed: each level-three heading ("### Title") is one subtask title and the text under it is its description; anything above the first heading is an overview for the reviewer. Split along seams, not layers. Prefer fewer pieces. If the ticket is already small enough, return exactly one subtask. A choice nobody has made stays a question, not a subtask.',
+        i.priorProposal && `Previous split:\n<previous>\n${i.priorProposal}\n</previous>\nReturn the COMPLETE revised split.`,
+        answers(i.decisions),
+        NO_TRACKER_WRITES,
+        QUESTIONS_BLOCK,
+      );
+    case 'review': {
+      const d = i.disclosure ?? DEFAULT_DISCLOSURE;
+      return join(
+        `Review ${i.prUrl} for a person who will decide whether to approve it. You never submit, approve, request changes or resolve anything.`,
+        i.ticket && ticketBlock(i.ticket),
+        riskFacts(i.risk),
+        'Give a BRIEFING for the reviewer, not the author, visible only in the app. Make it a plain, short overview a person can take in at a glance: "whatChanged" (at most 3 sentences: what the change does and why); "parts" (2-5 main areas of the change, not every file, each with a title, one sentence, the files it covers, and "lookFirst": true for at most two); "unsure" (what you inferred rather than read in the code); and "checkByHand" (what to try before submitting). Your confidence is not a verdict.',
+        `Then give draft comments. Each opens with one label: ${LABELS.join(', ')}. Blocker and Issue are direct: what goes wrong and what to do. Suggestion and Nit are light, a hint or a question, with a suggested change when mechanical. Question asks properly when intent is unclear. Praise is one specific sentence. Explanation caps in sentences: ${LABELS.map((l) => `${l} ${LABEL_CAPS[l]}`).join(', ')}; the fix itself is outside the cap. Link only to something you have confirmed exists.`,
+        `Put the review in one fenced block: \`\`\`jidoka-review with JSON {"summary": string, "overview": {"whatChanged": string, "parts": [{"title","summary","files":[],"lookFirst":false}], "unsure": [string], "checkByHand": [string]}, "comments": [{"path","line","body"}]}. End the summary once with this exact line: ${d}`,
+      );
+    }
+    case 'reply': {
+      const d = i.disclosure ?? DEFAULT_DISCLOSURE;
+      return join(
+        `The author has answered your earlier review comments on ${i.prUrl}. Draft replies for a person to submit; never post or resolve anything.`,
+        `Threads:\n${threadList(i.threads)}`,
+        'Check each answer against the code before replying. If they fixed it, acknowledge briefly. If they explained why it is right and they are right, concede plainly. If the disagreement stands, say why once. Let a nit or suggestion go.',
+        `Attach replies to the person's pending review. If that fails, put the reply text in your final message instead; do not use another posting path. End every reply with this exact line: ${d}`,
+      );
+    }
+    case 'fix_checks':
+      return join(
+        `Checks are failing on ${i.prUrl}. Read the failing checks off the pull request now; do not rely on this list alone: ${i.failing.join(', ') || '(none supplied)'}.`,
+        'Name each failing check, find the real failure output, and fix the cause. Do not weaken, skip or delete the check, and do not change what it asserts to make it pass.',
+      );
+    case 'address_comments': {
+      const d = i.disclosure ?? DEFAULT_DISCLOSURE;
+      return join(
+        `Address the unresolved review threads on ${i.prUrl}.`,
+        i.ticket && ticketBlock(i.ticket),
+        `Threads:\n${threadList(i.threads)}`,
+        'Treat each reviewer comment as a question first. Establish why the code is the way it is, then reply with that intent instead of complying when the change would break a passing check, re-break one this branch was changed to fix, contradict the ticket\'s acceptance criteria, or when the reviewer seems to lack context. Edit only when you are confident the change is right on the merits. Every thread gets a reply either way. You cannot resolve threads; only a person can.',
+        'This applies to reviewers\' comments. If the person gave you a redirection in this session, that is an instruction, not something to debate.',
+        `End every reply with this exact line: ${d}`,
+      );
+    }
+  }
+}
