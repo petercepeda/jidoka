@@ -49,7 +49,8 @@ export function App() {
   return (
     <div className="flex h-full">
       <nav className="flex w-14 shrink-0 flex-col items-center gap-2 border-r border-border bg-card/60 py-3" aria-label="Main">
-        <div className="mb-2 flex size-8 items-center justify-center rounded-lg bg-primary/15 text-primary"><Sparkles className="size-4" /></div>
+        <div className="flex size-8 items-center justify-center text-foreground" aria-hidden="true"><Sparkles className="size-4" /></div>
+        <hr className="w-8 border-border" />
         {navButton('inbox', 'Inbox', Inbox)}
         {navButton('settings', 'Settings', SettingsIcon, 'mt-auto')}
       </nav>
