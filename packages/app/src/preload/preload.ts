@@ -15,6 +15,7 @@ const api: JidokaApi = {
   retryPullRequest: (id) => ipcRenderer.invoke(IPC.retryPr, id),
   reviewPullRequest: (id, url) => ipcRenderer.invoke(IPC.reviewPr, id, url),
   listThreads: (id) => ipcRenderer.invoke(IPC.listThreads, id),
+  prMakeup: (id) => ipcRenderer.invoke(IPC.prMakeup, id),
   addressThreads: (id, threadIds) => ipcRenderer.invoke(IPC.addressThreads, id, threadIds),
   sendReplies: (draftId, content) => ipcRenderer.invoke(IPC.sendReplies, draftId, content),
   stopRun: (id) => ipcRenderer.invoke(IPC.stopRun, id),
