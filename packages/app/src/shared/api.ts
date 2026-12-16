@@ -47,18 +47,8 @@ export interface Candidate {
 }
 export type AddResult = { ok: true; kind: 'issue' | 'review'; workItemId?: string; notes: string[] } | { ok: false; error: string };
 
-export interface CheckoutCandidate {
-  runId: string;
-  repo: string;
-  branch?: string;
-  checkoutPath: string;
-  finishedAt: string;
-  reason: 'pr_closed' | 'old';
-}
-export interface CleanupResult {
-  removed: number;
-  skipped: Array<{ runId: string; checkoutPath: string; reason: string }>;
-}
+import type { CheckoutCandidate, CleanupResult } from '@jidoka/adapters';
+export type { CheckoutCandidate, CleanupResult };
 
 /** The only surface the page can reach. Everything crosses as plain data (design I3). */
 export interface JidokaApi {
