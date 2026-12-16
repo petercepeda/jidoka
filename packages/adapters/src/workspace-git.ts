@@ -41,7 +41,8 @@ export class GitWorkspace implements Workspace {
       const w = await addDetachedWorktree(c, target, `origin/${b}`);
       return w.ok ? { ok: true, cwd: target, notes, branch: b } : { ok: false, error: w.error };
     }
-    const base = await prepareBase(c);
+    // New work starts from the latest remote base or not at all; reading runs may fall back to the last fetch.
+    const base = await prepareBase(c, { requireFresh: !!req.branch });
     if (!base.ok) return { ok: false, error: base.error };
     notes.push(...base.notes);
     const baseBranch = base.startPoint.startsWith('origin/') ? base.startPoint.slice(7) : undefined;

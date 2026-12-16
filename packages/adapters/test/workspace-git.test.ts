@@ -90,3 +90,9 @@ test('a branch that cannot be fetched says so, naming forks as the likely cause'
   const r = await ws([[/fetch/, { code: 1, stderr: 'couldn\'t find remote ref' }]]).w.prepare({ runId: 'r', kind: 'address_comments', repo: 'acme/widgets', continueBranch: 'feat' });
   assert.ok(!r.ok && /fork/.test(r.error));
 });
+test('a build refuses to start when the latest cannot be fetched, and creates nothing', async () => {
+  const t = ws([[/fetch --prune/, { code: 1, stderr: 'could not resolve host' }], [/symbolic-ref/, { stdout: 'origin/main' }], [/rev-parse --verify --quiet refs\/remotes\/origin\/main/, {}]]);
+  const r = await t.w.prepare({ runId: 'r1', kind: 'implement', repo: 'acme/widgets', branch: 'jidoka/7-x' });
+  assert.ok(!r.ok && /nothing was started/.test(r.error));
+  assert.ok(!t.calls.some((c) => c.startsWith('worktree add')), 'no worktree was made');
+});

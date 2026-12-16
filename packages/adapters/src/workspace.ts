@@ -21,15 +21,26 @@ export async function resolveBase(c: GitCtx): Promise<BaseBranch | undefined> {
 export interface Prepared { ok: true; startPoint: string; notes: string[] }
 export type PrepareResult = Prepared | { ok: false; error: string };
 
-/** Fetch, then cut from the remote base, not from whatever is checked out. A failed fetch falls back to what was last fetched and says so (B1). */
-export async function prepareBase(c: GitCtx): Promise<PrepareResult> {
+/**
+ * Fetch, then cut from the remote base, not from whatever is checked out. Reading runs fall back to what was last fetched and say so (B1).
+ * New work (`requireFresh`) does not: it refuses rather than build on an old base, and it says which commit it started from.
+ */
+export async function prepareBase(c: GitCtx, opts: { requireFresh?: boolean } = {}): Promise<PrepareResult> {
   const notes: string[] = [];
   const f = await run(c, ['fetch', '--prune', 'origin']);
+  if (f.code !== 0 && opts.requireFresh) return { ok: false, error: `Could not fetch the latest from GitHub (${f.stderr.trim().slice(0, 120) || 'unknown error'}), so nothing was started. A build on an old base would conflict later. Check your connection and try again.` };
   if (f.code !== 0) notes.push(`Could not fetch (${f.stderr.trim().slice(0, 120) || 'unknown error'}); using the last-fetched state, which may be stale.`);
   const base = await resolveBase(c);
   if (!base) return { ok: false, error: 'Could not determine the base branch.' };
   const ref = `origin/${base.name}`;
-  if ((await run(c, ['rev-parse', '--verify', '--quiet', `refs/remotes/${ref}`])).code === 0) return { ok: true, startPoint: ref, notes };
+  if ((await run(c, ['rev-parse', '--verify', '--quiet', `refs/remotes/${ref}`])).code === 0) {
+    if (opts.requireFresh) {
+      const sha = await run(c, ['rev-parse', '--short', ref]);
+      if (sha.code === 0 && sha.stdout.trim()) notes.push(`Started from the latest ${ref} (${sha.stdout.trim()}).`);
+    }
+    return { ok: true, startPoint: ref, notes };
+  }
+  if (opts.requireFresh) return { ok: false, error: `${ref} is not available after fetching, so nothing was started rather than building from whatever is checked out.` };
   notes.push(`${ref} is not available locally; starting from HEAD instead, which may carry unrelated commits.`);
   return { ok: true, startPoint: 'HEAD', notes };
 }
