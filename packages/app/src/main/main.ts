@@ -3,8 +3,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { autoSendReplies, DEFAULT_SETTINGS, GRADE_LABELS, RunService, auditTicket, buildRubric, isIssueItem, latestActivity, parseIssueRef, parseStream, SqliteStore, allowedModesFor, buildInbox, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, type Settings, type Store } from '@jidoka/core';
-import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, execCommand, spawnProcess } from '@jidoka/adapters';
-import { IPC, type AddResult, type Candidate, type AuditView, type BuildView, type TicketView, type WorkItemView } from '../shared/api';
+import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, execCommand, spawnProcess } from '@jidoka/adapters';
+import { IPC, type AddResult, type Candidate, type AuditView, type BuildView, type CheckoutCandidate, type TicketView, type WorkItemView } from '../shared/api';
 
 // One process owns the store and background work (A6).
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -270,6 +270,46 @@ app.whenReady().then(() => {
     return testClaude(name);
   });
   ipcMain.handle(IPC.signIn, (_e, bin: string) => openSignInTerminal(String(bin ?? '').trim() || getCtx().settings.claudePath || 'claude'));
+  ipcMain.handle(IPC.listCleanupCandidates, async () => {
+    try {
+      const { settings, forge } = getCtx();
+      const st = getStore();
+      const runs = st.listRuns();
+      // Fetch PR states for every unique prUrl in finished runs; failures are silently skipped (age check still applies).
+      const urls = [...new Set(runs.filter((r) => r.status !== 'running' && r.prUrl).map((r) => r.prUrl!))];
+      const prStates = new Map<string, 'merged' | 'closed' | 'open'>();
+      await Promise.all(urls.map(async (url) => {
+        const m = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/.exec(url);
+        if (!m) return;
+        try {
+          const result = await forge.getPullRequest({ repo: m[1]!, number: Number(m[2]), url });
+          if (result.kind === 'found') prStates.set(url, result.value.state);
+        } catch { /* skip; run may still qualify by age */ }
+      }));
+      const cleanerCfg = { repoDirs: settings.repos, git: execCommand('git', 120_000), folderExists: (p: string) => fs.existsSync(p) };
+      const cleaner = new GitCheckoutCleaner(cleanerCfg);
+      const candidates = await cleaner.listCandidates(runs, prStates);
+      return { ok: true, candidates } satisfies { ok: true; candidates: CheckoutCandidate[] };
+    } catch (e) { return { ok: false, error: (e as Error).message }; }
+  });
+  ipcMain.handle(IPC.removeCheckouts, async (_e, runIds: string[]) => {
+    try {
+      const { settings } = getCtx();
+      const st = getStore();
+      const runs = st.listRuns();
+      // Rebuild the candidate list from the requested runIds to get checkoutPaths.
+      const byId = new Map(runs.map((r) => [r.id, r]));
+      const requested = (Array.isArray(runIds) ? runIds.map(String) : []).flatMap((id) => {
+        const r = byId.get(id);
+        if (!r || !r.checkoutPath || !r.finishedAt) return [];
+        return [{ runId: r.id, repo: r.repo ?? '', branch: r.branch, checkoutPath: r.checkoutPath, finishedAt: r.finishedAt, reason: 'old' as const }];
+      });
+      const cleanerCfg = { repoDirs: settings.repos, git: execCommand('git', 120_000), folderExists: (p: string) => fs.existsSync(p) };
+      const cleaner = new GitCheckoutCleaner(cleanerCfg);
+      const result = await cleaner.removeCheckouts(requested);
+      return { ok: true, ...result };
+    } catch (e) { return { ok: false, error: (e as Error).message }; }
+  });
   ipcMain.handle(IPC.reset, () => {
     if (!isSampleOnly(getStore())) throw new Error('Refusing to reset: this store holds real work, not just sample data.');
     store?.close(); store = undefined; ctx = undefined; dirty = true; // the service holds the old store

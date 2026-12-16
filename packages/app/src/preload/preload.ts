@@ -26,5 +26,7 @@ const api: JidokaApi = {
   testTool: (tool, bin) => ipcRenderer.invoke(IPC.testTool, tool, bin),
   signIn: (bin) => ipcRenderer.invoke(IPC.signIn, bin),
   onChange: (cb) => { const h = () => cb(); ipcRenderer.on(IPC.changed, h); return () => { ipcRenderer.removeListener(IPC.changed, h); }; },
+  listCleanupCandidates: () => ipcRenderer.invoke(IPC.listCleanupCandidates),
+  removeCheckouts: (runIds) => ipcRenderer.invoke(IPC.removeCheckouts, runIds),
 };
 contextBridge.exposeInMainWorld('jidoka', api);
