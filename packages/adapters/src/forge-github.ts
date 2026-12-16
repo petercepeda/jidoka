@@ -67,6 +67,13 @@ export class GitHubForge implements Forge {
     return { kind: 'found', value: r.value.files.map((f) => ({ path: f.path, additions: f.additions, deletions: f.deletions })) };
   }
 
+  /** A huge diff makes `gh` refuse; that is "unavailable", and the caller then checks nothing rather than guessing. */
+  async pullRequestDiff(ref: PullRequestRef): Promise<Lookup<string>> {
+    const r = await this.gh(['pr', 'diff', String(ref.number), '--repo', ref.repo]);
+    if (r.code !== 0) return NOT_FOUND.test(r.stderr) ? { kind: 'absent' } : unavailable(r.stderr);
+    return { kind: 'found', value: r.stdout };
+  }
+
   /** Unresolved state needs the graph API; the simple view cannot answer it (C2). */
   async reviewThreads(ref: PullRequestRef): Promise<Lookup<ReviewThread[]>> {
     const [owner, name] = ref.repo.split('/');
@@ -193,8 +200,9 @@ export class GitHubForge implements Forge {
       `mutation($input:AddPullRequestReviewInput!){addPullRequestReview(input:$input){pullRequestReview{id state}}}`,
       { input: { pullRequestId: pr.id, body: summary, threads: comments.map((c) => ({ path: c.path, line: c.line, body: c.body })) } },
     );
-    if (!made.ok) return { ok: false, error: made.error.trim() || 'could not create the review' };
-    if (made.value.errors?.length) return { ok: false, error: made.value.errors.map((e) => e.message).join('; ') };
+    const hint = (m: string) => (/line could not be resolved/i.test(m) ? `${m} A comment points at a line that is not in the pull request's diff. Untick it and try again.` : m);
+    if (!made.ok) return { ok: false, error: hint(made.error.trim() || 'could not create the review') };
+    if (made.value.errors?.length) return { ok: false, error: hint(made.value.errors.map((e) => e.message).join('; ')) };
     const state = (made.value.data as any)?.addPullRequestReview?.pullRequestReview?.state;
     if (state !== 'PENDING') return { ok: false, error: `review was created in state ${state ?? 'unknown'}, expected PENDING` };
     return { ok: true };

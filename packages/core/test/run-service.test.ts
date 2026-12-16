@@ -10,7 +10,7 @@ const pr: PullRequest = { ...ref, title: 'Add export', body: '', headBranch: 'fe
 const final = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'notes\n```jidoka-review\n' + JSON.stringify({ summary: 'ok', comments: [{ path: 'a.ts', line: 1, body: 'Nit: x.' }] }) + '\n```', total_cost_usd: 0.4, num_turns: 5 });
 const fakeResult = (lines: string[], code = 0): AgentResult => { const events = parseStream(lines.join('\n')); return { outcome: classifyOutcome({ exitCode: code, signalled: false, events }), exitCode: code, signalled: false, events, finalMessage: closingResult(events)?.text, effectiveCwd: '/work/x' }; };
 
-function setup(o: { result?: AgentResult; pr?: Lookup<PullRequest>; files?: Lookup<{ path: string; additions: number; deletions: number }[]>; ws?: Awaited<ReturnType<Workspace['prepare']>>; modes?: PermissionMode[] } = {}) {
+function setup(o: { diff?: Lookup<string>; result?: AgentResult; pr?: Lookup<PullRequest>; files?: Lookup<{ path: string; additions: number; deletions: number }[]>; ws?: Awaited<ReturnType<Workspace['prepare']>>; modes?: PermissionMode[] } = {}) {
   const store = SqliteStore.open(':memory:');
   const starts: AgentStart[] = [];
   let release!: (r: AgentResult) => void;
@@ -23,6 +23,7 @@ function setup(o: { result?: AgentResult; pr?: Lookup<PullRequest>; files?: Look
     openPullRequest: async () => ({ ok: false, error: 'not used by reviews' }),
     findPullRequestByBranch: async () => ({ kind: 'absent' }),
     unresolvedThreads: async () => ({ kind: 'absent' }),
+    ...(o.diff ? { pullRequestDiff: async () => o.diff! } : {}),
   };
   const workspace: Workspace = { prepare: async () => o.ws ?? { ok: true, cwd: '/work/x', notes: [] } };
   const changes: number[] = [];
@@ -126,4 +127,24 @@ test('parsePullRequestRef reads a URL or owner/repo#number, and nothing else', (
   assert.deepEqual(parsePullRequestRef(' https://github.com/acme/widgets/pull/412/files?x=1 ')?.number, 412);
   assert.deepEqual(parsePullRequestRef('acme/widgets#7'), { repo: 'acme/widgets', number: 7, url: 'https://github.com/acme/widgets/pull/7' });
   for (const bad of ['', '412', 'https://example.com/acme/widgets/pull/4', 'acme#7', 'https://github.com/acme/widgets/issues/4']) assert.equal(parsePullRequestRef(bad), undefined, bad);
+});
+
+test('a review comment on a line the diff does not show is filed left out and marked, so GitHub never refuses the review', async () => {
+  const diff = ['diff --git a/a.ts b/a.ts', '--- a/a.ts', '+++ b/a.ts', '@@ -1 +1,2 @@', ' x', '+y', ''].join('\n');
+  const msg = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: '```jidoka-review\n' + JSON.stringify({ summary: 'ok', comments: [{ path: 'a.ts', line: 2, body: 'Nit: in.' }, { path: 'a.ts', line: 498, body: 'Nit: out.' }] }) + '\n```', total_cost_usd: 0.1, num_turns: 2 });
+  const t = setup({ result: fakeResult([msg]), diff: { kind: 'found', value: diff } });
+  const r = await t.svc.startReview(ref);
+  assert.ok(r.ok);
+  await r.done;
+  const wi = t.store.findWorkItemByTicket('github', prKey(ref))!;
+  const c = deserializeReview(t.store.draftsForWorkItem(wi.id)[0]!.body)!;
+  assert.deepEqual(c.comments.map((x) => [x.line, x.included, !!x.offDiff]), [[2, true, false], [498, false, true]]);
+});
+test('when the diff cannot be read nothing is flagged', async () => {
+  const t = setup({ result: fakeResult([final]), diff: { kind: 'unavailable', error: 'too large' } });
+  const r = await t.svc.startReview(ref);
+  assert.ok(r.ok);
+  await r.done;
+  const wi = t.store.findWorkItemByTicket('github', prKey(ref))!;
+  assert.equal(deserializeReview(t.store.draftsForWorkItem(wi.id)[0]!.body)!.comments[0]!.included, true);
 });

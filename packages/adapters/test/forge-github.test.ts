@@ -146,3 +146,15 @@ test('a thread reply is posted now, with no pending review attached, and must co
   assert.equal((await new GitHubForge(pending.exec).replyToThread('T1', 'ok')).ok, false, 'an unexpected state is reported, not assumed');
   assert.equal((await new GitHubForge(script(() => ok({ errors: [{ message: 'nope' }] })).exec).replyToThread('T1', 'ok')).ok, false);
 });
+
+test('pullRequestDiff returns the diff text; failure is unavailable, never an empty diff', async () => {
+  const s = script(() => ok('diff --git a/x b/x\n'));
+  assert.deepEqual(await new GitHubForge(s.exec).pullRequestDiff(ref), { kind: 'found', value: 'diff --git a/x b/x\n' });
+  assert.deepEqual(s.calls[0]!.args, ['pr', 'diff', '7', '--repo', 'acme/widgets']);
+  assert.equal((await new GitHubForge(script(() => fail('diff too large')).exec).pullRequestDiff(ref)).kind, 'unavailable');
+});
+test('a review GitHub refuses over a line says which kind of mistake it is', async () => {
+  const s = script((_a, input) => (input!.includes('mutation') ? fail('gh: Line could not be resolved') : graph({ repository: { pullRequest: { id: 'P', reviews: { nodes: [] } } } })));
+  const r = await new GitHubForge(s.exec).createPendingReview(ref, 's', [{ path: 'a.ts', line: 9, body: 'x' }]);
+  assert.ok(!r.ok && /not in the pull request's diff/.test(r.error) && /Untick/.test(r.error));
+});
