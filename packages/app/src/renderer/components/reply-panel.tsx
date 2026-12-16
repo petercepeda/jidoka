@@ -32,7 +32,7 @@ export function ReplyPanel({ view, onSend, onDiscard }: { view: ReplyDraftView; 
           {content.replies.map((r, i) => (
             <li key={r.threadId} className={cn('rounded-lg border border-border p-3', !r.included && 'opacity-50')}>
               <div className="mb-2 flex items-center gap-2 text-xs text-muted-foreground">
-                <Badge tone={r.changed ? 'ok' : 'neutral'}>{r.changed ? 'Changed code' : 'Reply only'}</Badge>
+                <Badge tone={r.changed ? 'ok' : 'neutral'} title={r.changed ? undefined : 'This run pushed no commit for this thread. If the reply cites a commit, the fix was made earlier.'}>{r.changed ? 'Changed code' : 'No new code'}</Badge>
                 {r.sent && <Badge tone="primary">{legacyPending ? 'In your pending review' : 'Posted'}</Badge>}
                 <span className="truncate font-mono">{r.path}{r.line ? `:${r.line}` : ''}</span>
                 <label className="ml-auto flex items-center gap-1.5"><input type="checkbox" checked={r.included} disabled={sent || r.sent} onChange={(e) => set(i, { included: e.target.checked })} /> Include</label>

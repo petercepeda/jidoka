@@ -233,7 +233,10 @@ export class RunService {
       // Pushed before the replies exist: a reply must never say "fixed" about code that is not on the branch.
       const pub = await this.d.workspace.publish({ repo: prRef.repo, cwd: ws.cwd, branch: head, continueBranch: head });
       if (!pub.ok) return say(pub.error);
-      const { replies, problems } = parseReplies(r.finalMessage, picked);
+      const parsed = parseReplies(r.finalMessage, picked);
+      // "Changed code" is a counted fact: it needs a commit pushed by this run. An agent that says it changed something when nothing was pushed is not believed.
+      const replies = parsed.replies.map((x) => (x.changed && pub.commits === 0 ? { ...x, changed: false } : x));
+      const problems = parsed.problems;
       const content: ReplyDraftContent = { prRef, prTitle: pr.value.title, branch: head, pushed: pub.commits, replies, problems };
       // A newer set replaces the open drafts for this pull request, so they do not pile up.
       for (const d of store.draftsForWorkItem(workItemId)) if (d.kind === 'reply' && d.status === 'draft') store.setDraftStatus(d.id, 'discarded');

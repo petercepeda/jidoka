@@ -192,3 +192,11 @@ test('threads already answered are marked, and come back when the reviewer write
   assert.equal(repliedThreads(two(2, 1), [{ ...posted, status: 'discarded' as const }]).size, 0, 'a dismissed draft does not count');
   assert.equal(repliedThreads(two(1, 1), [mk('submitted', [item('T1', '', { included: false, seen: 1 })])]).size, 0, 'a thread the run skipped was not answered');
 });
+
+test('"changed code" needs a commit this run pushed: a claim with nothing pushed is not believed', async () => {
+  const t = setup({ publish: { ok: true, commits: 0, notes: [], base: 'feat' } });
+  const r = await t.svc.startAddressComments('wi1', ['T1', 'T2']); assert.ok(r.ok); await r.done;
+  const c = deserializeReplies(t.store.draftsForWorkItem('wi1')[0]!.body)!;
+  assert.equal(c.pushed, 0);
+  assert.deepEqual(c.replies.map((x) => x.changed), [false, false]);
+});
