@@ -17,5 +17,5 @@ export const RUN_TONE: Record<RunStatus, 'ok' | 'live' | 'primary' | 'bad' | 'ne
   complete: 'ok', running: 'live', blocked: 'primary', failed: 'bad', stopped: 'neutral',
 };
 export const KIND_LABEL: Record<string, string> = {
-  implement: 'Implement', spike: 'Spike', refine: 'Refine', decompose: 'Decompose', review: 'Review', reply: 'Reply', fix_checks: 'Fix checks', address_comments: 'Address comments',
+  implement: 'Implement', spike: 'Spike', refine: 'Refine', decompose: 'Decompose', review: 'Review', reply: 'Reply', fix_checks: 'Fix checks', address_comments: 'Address comments', resolve_conflicts: 'Resolve conflicts',
 };

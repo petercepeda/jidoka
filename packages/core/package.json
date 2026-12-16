@@ -19,6 +19,7 @@
     "./model": "./src/model.ts",
     "./runs": "./src/runs.ts",
     "./replies": "./src/replies.ts",
-    "./composition": "./src/composition.ts"
+    "./composition": "./src/composition.ts",
+    "./resolution": "./src/resolution.ts"
   }
 }

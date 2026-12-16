@@ -19,3 +19,4 @@ export * from './replies.js';
 export * from './markdown-safe.js';
 export * from './diff-lines.js';
 export * from './composition.js';
+export * from './resolution.js';

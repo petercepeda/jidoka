@@ -8,10 +8,11 @@ export type RunKind =
   | 'review'
   | 'reply'
   | 'fix_checks'
-  | 'address_comments';
+  | 'address_comments'
+  | 'resolve_conflicts';
 
 export const RUN_KINDS: readonly RunKind[] = [
-  'implement', 'spike', 'refine', 'decompose', 'review', 'reply', 'fix_checks', 'address_comments',
+  'implement', 'spike', 'refine', 'decompose', 'review', 'reply', 'fix_checks', 'address_comments', 'resolve_conflicts',
 ];
 
 /** Kinds whose deliverable is text: they change no code and open no pull request (F1). */

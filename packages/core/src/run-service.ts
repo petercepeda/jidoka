@@ -12,6 +12,7 @@ import type { Store } from './store.js';
 import type { TicketProvider } from './tickets.js';
 import { parseAgentPr, renderPrBody, type PrFacts } from './pr-description.js';
 import { parseReplies, serializeReplies, type ReplyDraftContent } from './replies.js';
+import { parseResolution, serializeResolution } from './resolution.js';
 
 export interface WorkspaceRequest {
   runId: string;
@@ -23,14 +24,18 @@ export interface WorkspaceRequest {
   branch?: string;
   /** Address runs: check out the tip of this existing remote branch (the pull request's own), to add commits to it. */
   continueBranch?: string;
+  /** With `continueBranch`: merge the freshly fetched `origin/<this branch>` into it. A failed fetch stops the run. */
+  mergeBase?: string;
 }
-export type WorkspaceResult = { ok: true; cwd: string; notes: string[]; baseBranch?: string; /** The branch actually cut, when the requested name was taken. */ branch?: string } | { ok: false; error: string };
+/** How a requested merge went: nothing to merge, merged on its own, or stopped on these conflicted files. */
+export type MergeState = { state: 'up_to_date' | 'clean' } | { state: 'conflicts'; conflicts: string[] };
+export type WorkspaceResult = { ok: true; cwd: string; notes: string[]; baseBranch?: string; /** The branch actually cut, when the requested name was taken. */ branch?: string; merge?: MergeState } | { ok: false; error: string };
 export type PublishResult = { ok: true; commits: number; notes: string[]; /** The base branch the commits were counted against. */ base?: string; /** Counted from git, for the pull request description. */ facts?: PrFacts } | { ok: false; error: string };
 /** Where a run works. The first implementation is git worktrees; the service does not care. */
 export interface Workspace {
   prepare(req: WorkspaceRequest): Promise<WorkspaceResult>;
   /** After a build run: refuse a dirty tree, count what the branch adds to its base, and push it. */
-  publish?(req: { repo: string; cwd: string; branch: string; /** Add to this existing remote branch instead of publishing a new one. */ continueBranch?: string }): Promise<PublishResult>;
+  publish?(req: { repo: string; cwd: string; branch: string; /** Add to this existing remote branch instead of publishing a new one. */ continueBranch?: string; /** Refuse to push while any of these files still holds a conflict marker. */ verifyResolved?: string[] }): Promise<PublishResult>;
 }
 
 export interface RunServiceDeps {
@@ -247,6 +252,77 @@ export class RunService {
     }).catch((e: unknown) => {
       try { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt: this.now().toISOString(), findings: `Bookkeeping failed: ${(e as Error).message}` }); } catch { /* store gone */ }
     }).finally(() => { this.handles.delete(runId); this.guard.release(workItemId, 'address_comments'); this.d.onChange?.(); });
+
+    return { ok: true, runId, workItemId, notes, done };
+  }
+
+  /**
+   * Brings the pull request's branch up to date with its base when they conflict: merges the freshly fetched base in,
+   * has the agent resolve what git could not, and pushes the merge commit to the branch. Never rebases, never forces,
+   * never touches the base. What was decided about each file is kept on the run, for the person to read.
+   */
+  async startResolveConflicts(workItemId: string): Promise<StartResult> {
+    const { store, forge } = this.d;
+    if (!store.getWorkItem(workItemId)) return { ok: false, error: 'That work item no longer exists.' };
+    const prRef = this.prRef(workItemId);
+    if (!prRef) return { ok: false, error: 'This work item has no pull request yet.' };
+    if (store.runsForWorkItem(workItemId).some((r) => r.status === 'running')) return { ok: false, error: 'Another run is working on this item. Wait for it to finish.' };
+    if (!this.guard.tryAcquire(workItemId, 'resolve_conflicts')) return { ok: false, error: 'Conflicts are already being resolved for this pull request.' };
+    const fail = (error: string): StartResult => { this.guard.release(workItemId, 'resolve_conflicts'); return { ok: false, error }; };
+
+    const mode = resolvePermissionMode(this.d.wantedMode ?? 'bypassPermissions', this.d.allowedModes);
+    if ('refused' in mode) return fail(mode.refused);
+
+    const pr = await forge.getPullRequest(prRef);
+    if (pr.kind === 'absent') return fail(`Pull request ${prKey(prRef)} was not found.`);
+    if (pr.kind === 'unavailable') return fail(`Could not reach the code host to read ${prKey(prRef)}${pr.error ? `: ${pr.error}` : ''}.`);
+    if (pr.value.state !== 'open') return fail(`The pull request is ${pr.value.state}, so there is nothing to bring up to date.`);
+    if (pr.value.mergeable === 'mergeable') return fail('GitHub says this pull request has no conflicts.');
+    const head = pr.value.headBranch;
+    const base = pr.value.baseBranch;
+
+    const runId = newId('run', this.now());
+    const ws = await this.d.workspace.prepare({ runId, kind: 'resolve_conflicts', repo: prRef.repo, continueBranch: head, mergeBase: base });
+    if (!ws.ok) return fail(ws.error);
+    if (!ws.merge || ws.merge.state === 'up_to_date') return fail(`The branch already has the latest ${base}, so there is nothing to merge. GitHub may still be recalculating; check again in a minute.`);
+    const conflicts = ws.merge.state === 'conflicts' ? ws.merge.conflicts : [];
+    store.insertRun({ id: runId, workItemId, kind: 'resolve_conflicts', status: 'running', startedAt: this.now().toISOString(), repo: prRef.repo, branch: head, checkoutPath: ws.cwd, brief: `Resolve conflicts with ${base} on ${prKey(prRef)}` });
+    this.d.onChange?.();
+
+    const notes = [...ws.notes, ...(mode.note ? [mode.note] : [])];
+    const finish = async (r: { finalMessage?: string } | undefined): Promise<void> => {
+      const say = (findings: string): void => { store.updateRun(runId, { findings, findingsCapturedAt: this.now().toISOString() }); };
+      if (!this.d.workspace.publish) return say('This workspace cannot publish, so the merge stays local.');
+      // Pushed to the pull request's own branch only, fast-forward. A merge left half done, or with markers in it, is refused.
+      const pub = await this.d.workspace.publish({ repo: prRef.repo, cwd: ws.cwd, branch: head, continueBranch: head, ...(conflicts.length ? { verifyResolved: conflicts } : {}) });
+      if (!pub.ok) return say(pub.error);
+      if (pub.commits === 0) return say(`The run ended without a merge commit, so nothing was pushed and ${base} is still not merged in.${r?.finalMessage ? ' The agent said it stopped: see the run log.' : ''}`);
+      const res = conflicts.length ? parseResolution(r?.finalMessage, conflicts) : { conflicted: [], files: [], unsure: [], checks: 'The merge needed no hand work.', clean: true };
+      say(serializeResolution(res));
+    };
+
+    let done: Promise<void>;
+    if (!conflicts.length) {
+      // Git merged it by itself: no agent, nothing to decide.
+      done = finish(undefined).then(() => { store.updateRun(runId, { status: 'complete', finishedAt: this.now().toISOString() }); });
+    } else {
+      const prompt = buildPrompt({ kind: 'resolve_conflicts', prUrl: prRef.url, branch: head, baseBranch: base, files: conflicts });
+      const handle = this.d.runner.start({ runId, workItemId, kind: 'resolve_conflicts', prompt, cwd: ws.cwd, permissionMode: mode.mode, streamPath: this.d.streamPath(runId) });
+      this.handles.set(runId, handle);
+      done = handle.done.then(async (r) => {
+        const finishedAt = this.now().toISOString();
+        if (r.startError) { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt, findings: r.startError, findingsCapturedAt: finishedAt }); return; }
+        store.updateRun(runId, {
+          ...outcomePatch({ ...(r.exitCode !== undefined ? { exitCode: r.exitCode } : {}), signalled: r.signalled, events: r.events }, finishedAt),
+          ...(r.effectiveCwd ? { checkoutPath: r.effectiveCwd } : {}),
+        });
+        if (store.getRun(runId)?.status !== 'complete') return;
+        await finish(r);
+      });
+    }
+    done = done.catch((e: unknown) => {
+      try { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt: this.now().toISOString(), findings: `Bookkeeping failed: ${(e as Error).message}` }); } catch { /* store gone */ }
+    }).finally(() => { this.handles.delete(runId); this.guard.release(workItemId, 'resolve_conflicts'); this.d.onChange?.(); });
 
     return { ok: true, runId, workItemId, notes, done };
   }

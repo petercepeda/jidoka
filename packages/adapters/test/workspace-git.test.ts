@@ -69,7 +69,7 @@ test('publishing refuses a dirty tree, skips an empty branch, and pushes real co
   assert.ok(!b.ok && /permission denied/.test(b.error));
 });
 test('addressing comments starts at the pull request branch tip, and pushes new commits back to that branch without forcing', async () => {
-  const t = ws([[/fetch origin \+refs\/heads\/feat:refs\/remotes\/origin\/feat/, {}], [/worktree add --detach/, {}], [/status --porcelain/, { stdout: '' }], [/rev-list --count origin\/feat\.\.HEAD/, { stdout: '2\n' }], [/push origin HEAD:refs\/heads\/feat/, {}]]);
+  const t = ws([[/fetch origin \+refs\/heads\/feat:refs\/remotes\/origin\/feat/, {}], [/worktree add --detach/, {}], [/status --porcelain/, { stdout: '' }], [/rev-list --count --first-parent origin\/feat\.\.HEAD/, { stdout: '2\n' }], [/push origin HEAD:refs\/heads\/feat/, {}]]);
   const r = await t.w.prepare({ runId: 'r1', kind: 'address_comments', repo: 'acme/widgets', continueBranch: 'feat' });
   assert.ok(r.ok);
   assert.ok(t.calls.includes(`worktree add --detach ${path.join('/work', 'r1')} origin/feat`));
@@ -95,4 +95,45 @@ test('a build refuses to start when the latest cannot be fetched, and creates no
   const r = await t.w.prepare({ runId: 'r1', kind: 'implement', repo: 'acme/widgets', branch: 'jidoka/7-x' });
   assert.ok(!r.ok && /nothing was started/.test(r.error));
   assert.ok(!t.calls.some((c) => c.startsWith('worktree add')), 'no worktree was made');
+});
+
+const wt = path.join('/work', 'r1');
+const mergeReq = { runId: 'r1', kind: 'resolve_conflicts' as const, repo: 'acme/widgets', continueBranch: 'feat', mergeBase: 'main' };
+test('resolving conflicts starts at the branch tip, fetches the latest base, merges it, and reports the conflicted files', async () => {
+  const t = ws([[/fetch/, {}], [/worktree add --detach/, {}], [/^merge --no-edit origin\/main/, { code: 1, stdout: 'CONFLICT (content)' }], [/diff --name-only --diff-filter=U/, { stdout: 'src/a.ts\nREADME.md\n' }]]);
+  const r = await t.w.prepare(mergeReq);
+  assert.ok(r.ok && r.merge?.state === 'conflicts');
+  assert.deepEqual(r.ok && r.merge?.state === 'conflicts' && r.merge.conflicts, ['src/a.ts', 'README.md']);
+  assert.ok(t.calls.includes('fetch origin +refs/heads/main:refs/remotes/origin/main'));
+  assert.ok(t.calls.indexOf('fetch origin +refs/heads/main:refs/remotes/origin/main') < t.calls.indexOf('merge --no-edit origin/main'), 'the base is fetched before it is merged');
+  assert.ok(!t.calls.some((c) => /rebase|reset|--force|push/.test(c)));
+});
+test('a merge git does by itself, and one with nothing to merge, are told apart', async () => {
+  const clean = await ws([[/fetch/, {}], [/worktree add/, {}], [/^merge/, { stdout: "Merge made by the 'ort' strategy." }]]).w.prepare(mergeReq);
+  assert.ok(clean.ok && clean.merge?.state === 'clean');
+  const same = await ws([[/fetch/, {}], [/worktree add/, {}], [/^merge/, { stdout: 'Already up to date.' }]]).w.prepare(mergeReq);
+  assert.ok(same.ok && same.merge?.state === 'up_to_date');
+});
+test('a base that cannot be fetched stops the merge, and a merge that fails without conflicts is aborted, not guessed at', async () => {
+  const noFetch = ws([[/worktree add/, {}], [/fetch origin \+refs\/heads\/feat/, {}], [/fetch origin \+refs\/heads\/main/, { code: 1, stderr: 'network' }]]);
+  const a = await noFetch.w.prepare(mergeReq);
+  assert.ok(!a.ok && /nothing was started/.test(a.error));
+  assert.ok(!noFetch.calls.some((c) => c.startsWith('merge')));
+  const broken = ws([[/fetch/, {}], [/worktree add/, {}], [/^merge --no-edit/, { code: 128, stderr: 'refusing to merge unrelated histories' }]]);
+  const b = await broken.w.prepare(mergeReq);
+  assert.ok(!b.ok && /unrelated histories/.test(b.error));
+  assert.ok(broken.calls.includes('merge --abort'));
+});
+test('a resolved merge is pushed as one commit to the branch, fast-forward only, and leftover conflict markers stop the push', async () => {
+  const ok = ws([[/status --porcelain/, { stdout: '' }], [/rev-list --count --first-parent origin\/feat\.\.HEAD/, { stdout: '1\n' }], [/^grep/, { code: 1 }], [/push origin HEAD:refs\/heads\/feat/, {}]]);
+  const p = await ok.w.publish({ repo: 'acme/widgets', cwd: wt, branch: 'feat', continueBranch: 'feat', verifyResolved: ['src/a.ts'] });
+  assert.ok(p.ok && p.commits === 1);
+  assert.ok(ok.calls.some((c) => c.startsWith('grep -l -E') && c.endsWith('HEAD -- src/a.ts')));
+  assert.ok(!ok.calls.some((c) => /--force|\+HEAD/.test(c)));
+  const left = ws([[/status --porcelain/, { stdout: '' }], [/rev-list --count/, { stdout: '1\n' }], [/^grep/, { stdout: 'HEAD:src/a.ts\n' }], [/^push/, {}]]);
+  const r = await left.w.publish({ repo: 'acme/widgets', cwd: wt, branch: 'feat', continueBranch: 'feat', verifyResolved: ['src/a.ts'] });
+  assert.ok(!r.ok && /Conflict markers are still in src\/a\.ts/.test(r.error));
+  assert.ok(!left.calls.some((c) => c.startsWith('push')));
+  const unfinished = await ws([[/status --porcelain/, { stdout: 'UU src/a.ts' }]]).w.publish({ repo: 'acme/widgets', cwd: wt, branch: 'feat', continueBranch: 'feat', verifyResolved: ['src/a.ts'] });
+  assert.ok(!unfinished.ok && /uncommitted/.test(unfinished.error), 'a merge left half done is not pushed');
 });

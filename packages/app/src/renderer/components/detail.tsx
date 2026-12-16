@@ -12,6 +12,7 @@ import { ThreadsCard } from './threads-card';
 import { ActiveRunCard } from './active-run';
 import { TicketPanel } from './ticket-panel';
 import { MakeupCard } from './makeup-card';
+import { ConflictsCard } from './conflicts-card';
 import { Card, CardBody, CardHeader, CardTitle } from './ui/card';
 
 const Stat = ({ label, value, hint, small }: { label: string; value: string; hint?: string; small?: boolean }) => (
@@ -33,12 +34,13 @@ export function Detail({ row }: { row: InboxRow }) {
   useEffect(() => { setView(undefined); }, [row.id]);
   const [tab, setTab] = useState<'overview' | 'review' | 'comments'>('overview');
   const [openThreads, setOpenThreads] = useState<number>();
-  useEffect(() => { setTab('overview'); setOpenThreads(undefined); }, [row.id]);
+  const [conflicting, setConflicting] = useState(false);
+  useEffect(() => { setTab('overview'); setOpenThreads(undefined); setConflicting(false); }, [row.id]);
   const showReview = !!view && (!!view.prUrl || view.reviews.length > 0);
   // A dot means Jidoka is waiting on you. Counts are counted, not guessed.
   const failedBuild = view?.builds[0]?.status === 'failed' || (!!view?.builds[0]?.note && !view.builds[0].prUrl && view.builds[0].status === 'complete');
   const tabs: { id: 'overview' | 'review' | 'comments'; label: string; dot?: boolean; count?: number }[] = [
-    { id: 'overview', label: 'Overview', dot: failedBuild },
+    { id: 'overview', label: 'Overview', dot: failedBuild || conflicting },
     ...(showReview ? [{ id: 'review' as const, label: 'Review', dot: !!view?.reviews.some((r) => r.status === 'draft') }] : []),
     ...(view?.prUrl ? [{ id: 'comments' as const, label: 'Comments', dot: !!view.replies.some((r) => r.status === 'draft') || !!view.addressNote, ...(openThreads !== undefined ? { count: openThreads } : {}) }] : []),
   ];
@@ -70,6 +72,7 @@ export function Detail({ row }: { row: InboxRow }) {
       {/* Every panel stays mounted, so the comments are read in the background and the tab can show how many are open. */}
       <div role="tabpanel" id="panel-overview" aria-labelledby="tab-overview" hidden={tab !== 'overview'} className={`flex-col gap-4 ${tab === 'overview' ? 'flex' : 'hidden'}`}>
         {view && <TicketPanel view={view} refresh={() => void refresh()} />}
+        {view?.prUrl && <ConflictsCard view={view} refresh={() => void refresh()} onConflicting={setConflicting} />}
 
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <Stat label="Spent" value={usd(row.usage?.costUsd)} hint={row.usage ? undefined : 'not recorded'} />

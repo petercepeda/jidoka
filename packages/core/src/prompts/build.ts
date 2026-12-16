@@ -18,6 +18,7 @@ export type PromptInput =
   | ({ kind: 'review'; prUrl: string; ticket?: TicketText; risk: RiskGrade; /** Every changed path, counted by software: the run must read each one. */ files?: string[]; disclosure?: string } & Base)
   | ({ kind: 'reply'; prUrl: string; threads: { id: string; path?: string }[]; disclosure?: string } & Base)
   | ({ kind: 'fix_checks'; prUrl: string; failing: string[] } & Base)
+  | ({ kind: 'resolve_conflicts'; prUrl: string; branch: string; baseBranch: string; files: string[] } & Base)
   | ({ kind: 'address_comments'; prUrl: string; threads: PromptThread[]; ticket?: TicketText; /** The pull request's own branch, which this run is checked out on. */ branch?: string } & Base);
 
 const answers = (a?: Answer[]) => (a?.length ? ['Decisions already made by the person:', ...a.map((x) => `- ${x.question} -> ${x.choice}`)].join('\n') : '');
@@ -125,6 +126,14 @@ export function buildPrompt(i: PromptInput): string {
       return join(
         `Checks are failing on ${i.prUrl}. Read the failing checks off the pull request now; do not rely on this list alone: ${i.failing.join(', ') || '(none supplied)'}.`,
         'Name each failing check, find the real failure output, and fix the cause. Do not weaken, skip or delete the check, and do not change what it asserts to make it pass.',
+      );
+    case 'resolve_conflicts':
+      return join(
+        `${i.prUrl} no longer merges cleanly into ${i.baseBranch}. You are on a checkout of the pull request's own branch (${i.branch}) with \`origin/${i.baseBranch}\` already merged in and left unfinished. These files have conflicts: ${i.files.join(', ')}.`,
+        'For each conflicted file, work out what each side was trying to do: read \`git log\` and the diff for that file on both sides (\`git log --merge -p -- <file>\`). Keep the intent of both wherever they can coexist. Do not resolve a file by taking one whole side unless the other side\'s change to it is truly obsolete, and say why when you do. Never delete a test, a check or a feature to make a conflict disappear.',
+        'Remove every conflict marker. Then run the project\'s own checks (typecheck, tests, build, whichever its scripts define) and fix what the merge broke. Stage the files and finish the merge with \`git commit --no-edit\`.',
+        'Do not push, rebase, reset, force anything, or touch the base branch. If you cannot resolve a file with confidence, or the checks fail for a reason you cannot fix, run \`git merge --abort\` and say so; a half-resolved merge is worse than none.',
+        `End with one fenced block \`\`\`jidoka-resolution with JSON {"files": [{"path": string, "how": "kept_both" | "took_main" | "took_branch" | "rewrote", "note": string}], "unsure": [string], "checks": string}. One entry per conflicted file, "note" being one sentence on what you decided and why. "unsure" lists anything a person should look at. "checks" says what you ran and what happened.`,
       );
     case 'address_comments':
       return join(

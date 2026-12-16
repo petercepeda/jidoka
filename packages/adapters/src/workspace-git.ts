@@ -1,5 +1,5 @@
 import path from 'node:path';
-import type { PublishResult, Workspace, WorkspaceRequest, WorkspaceResult } from '@jidoka/core';
+import type { MergeState, PublishResult, Workspace, WorkspaceRequest, WorkspaceResult } from '@jidoka/core';
 import type { Exec } from './exec.js';
 import { addDetachedWorktree, addWorktree, excludeToolDir, prepareBase, resolveBase, type GitCtx } from './workspace.js';
 
@@ -39,7 +39,10 @@ export class GitWorkspace implements Workspace {
       const f = await this.cfg.git(['fetch', 'origin', `+refs/heads/${b}:refs/remotes/origin/${b}`], { cwd: repoDir });
       if (f.code !== 0) return { ok: false, error: `Could not fetch the branch ${b} (is the pull request from a fork?): ${f.stderr.trim().slice(0, 200) || 'git failed'}` };
       const w = await addDetachedWorktree(c, target, `origin/${b}`);
-      return w.ok ? { ok: true, cwd: target, notes, branch: b } : { ok: false, error: w.error };
+      if (!w.ok) return { ok: false, error: w.error };
+      if (!req.mergeBase) return { ok: true, cwd: target, notes, branch: b };
+      const m = await this.mergeBase(repoDir, target, req.mergeBase);
+      return m.ok ? { ok: true, cwd: target, notes, branch: b, merge: m.merge } : { ok: false, error: m.error };
     }
     // New work starts from the latest remote base or not at all; reading runs may fall back to the last fetch.
     const base = await prepareBase(c, { requireFresh: !!req.branch });
@@ -58,8 +61,21 @@ export class GitWorkspace implements Workspace {
     return w.ok ? { ok: true, cwd: target, notes, ...(baseBranch ? { baseBranch } : {}) } : { ok: false, error: w.error };
   }
 
+  /** Merges the latest remote base into the checkout. Starting from an old base would only move the conflict, so a failed fetch stops it. */
+  private async mergeBase(repoDir: string, cwd: string, base: string): Promise<{ ok: true; merge: MergeState } | { ok: false; error: string }> {
+    const f = await this.cfg.git(['fetch', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`], { cwd: repoDir });
+    if (f.code !== 0) return { ok: false, error: `Could not fetch the latest ${base} from GitHub, so nothing was started: ${f.stderr.trim().slice(0, 200) || 'git failed'}` };
+    const r = await this.cfg.git(['merge', '--no-edit', `origin/${base}`], { cwd });
+    if (r.code === 0) return { ok: true, merge: { state: /already up to date/i.test(r.stdout) ? 'up_to_date' : 'clean' } };
+    const u = await this.cfg.git(['diff', '--name-only', '--diff-filter=U'], { cwd });
+    const conflicts = u.code === 0 ? u.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : [];
+    if (conflicts.length) return { ok: true, merge: { state: 'conflicts', conflicts } };
+    await this.cfg.git(['merge', '--abort'], { cwd });
+    return { ok: false, error: `The merge of ${base} failed without conflicts to resolve: ${(r.stderr || r.stdout).trim().slice(0, 300) || 'git failed'}` };
+  }
+
   /** Refuses a dirty tree (nothing is committed on the person's behalf), counts what the branch adds, and pushes it. */
-  async publish(req: { repo: string; cwd: string; branch: string; continueBranch?: string }): Promise<PublishResult> {
+  async publish(req: { repo: string; cwd: string; branch: string; continueBranch?: string; verifyResolved?: string[] }): Promise<PublishResult> {
     const repoDir = this.cfg.repoDirs[req.repo];
     if (!repoDir) return { ok: false, error: `No local clone is set up for ${req.repo}.` };
     const dirty = await this.cfg.git(['status', '--porcelain'], { cwd: req.cwd });
@@ -68,10 +84,16 @@ export class GitWorkspace implements Workspace {
     if (req.continueBranch) {
       // Commits added on top of the pull request's branch. Pushed fast-forward only: if someone else pushed meanwhile, this is refused.
       const b = req.continueBranch;
-      const n = await this.cfg.git(['rev-list', '--count', `origin/${b}..HEAD`], { cwd: req.cwd });
+      // Counted along the branch's own line, so a merge of the base is one commit, not every commit it brought in.
+      const n = await this.cfg.git(['rev-list', '--count', '--first-parent', `origin/${b}..HEAD`], { cwd: req.cwd });
       if (n.code !== 0) return { ok: false, error: `Could not count the new commits: ${n.stderr.trim().slice(0, 200)}` };
       const added = Number(n.stdout.trim());
       if (!added) return { ok: true, commits: 0, notes: [], base: b };
+      if (req.verifyResolved?.length) {
+        // A leftover marker in a file that was conflicted means the merge was not really finished. Looked for only where git said there was a conflict.
+        const left = await this.cfg.git(['grep', '-l', '-E', '^(<<<<<<<|>>>>>>>) ', 'HEAD', '--', ...req.verifyResolved], { cwd: req.cwd });
+        if (left.code === 0 && left.stdout.trim()) return { ok: false, error: `Conflict markers are still in ${left.stdout.split(/\r?\n/).filter(Boolean).map((l) => l.replace(/^HEAD:/, '')).join(', ')}, so nothing was pushed.` };
+      }
       const pushed = await this.cfg.git(['push', 'origin', `HEAD:refs/heads/${b}`], { cwd: req.cwd });
       if (pushed.code !== 0) return { ok: false, error: `Could not push to ${b}. If someone pushed to it since this run started, run again. ${pushed.stderr.trim().slice(0, 300)}` };
       return { ok: true, commits: added, notes: [], base: b };

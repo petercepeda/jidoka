@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { autoSendReplies, composition, DEFAULT_SETTINGS, GRADE_LABELS, RunService, auditTicket, buildRubric, isIssueItem, latestActivity, parseIssueRef, parseStream, SqliteStore, allowedModesFor, buildInbox, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, type Settings, type Store } from '@jidoka/core';
+import { autoSendReplies, composition, readResolution, DEFAULT_SETTINGS, GRADE_LABELS, RunService, auditTicket, buildRubric, isIssueItem, latestActivity, parseIssueRef, parseStream, SqliteStore, allowedModesFor, buildInbox, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, type Settings, type Store } from '@jidoka/core';
 import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, execCommand, spawnProcess } from '@jidoka/adapters';
 import { IPC, type AddResult, type Candidate, type AuditView, type BuildView, type CheckoutCandidate, type TicketView, type WorkItemView } from '../shared/api';
 
@@ -111,7 +111,12 @@ async function workItem(id: string): Promise<WorkItemView | undefined> {
   const addressNote = lastAddress && lastAddress.status !== 'running' && lastAddress.status !== 'stopped'
     ? (lastAddress.status === 'complete' ? lastAddress.findings?.trim() : `The run ${lastAddress.status}${lastAddress.findings?.trim() ? `: ${lastAddress.findings.trim()}` : '.'}`) || undefined
     : undefined;
-  return { row, reviews: reviewDraftViews(st.draftsForWorkItem(id)), replies: replyDraftViews(st.draftsForWorkItem(id)), builds, ...(pr ? { prUrl: pr.url } : {}), ...(addressNote ? { addressNote } : {}), ...(live ? { active: { runId: live.id, kind: live.kind, startedAt: live.startedAt } } : {}), ...(ticket ? { ticket } : {}) };
+  const lastResolve = st.runsForWorkItem(id).filter((r) => r.kind === 'resolve_conflicts').pop();
+  const resolution = lastResolve?.status === 'complete' ? readResolution(lastResolve.findings) : undefined;
+  const resolveNote = lastResolve && lastResolve.status !== 'running' && !resolution
+    ? (lastResolve.status === 'complete' ? lastResolve.findings?.trim() : lastResolve.status === 'stopped' ? undefined : `The run ${lastResolve.status}${lastResolve.findings?.trim() ? `: ${lastResolve.findings.trim()}` : '.'}`) || undefined
+    : undefined;
+  return { row, reviews: reviewDraftViews(st.draftsForWorkItem(id)), replies: replyDraftViews(st.draftsForWorkItem(id)), builds, ...(pr ? { prUrl: pr.url } : {}), ...(addressNote ? { addressNote } : {}), ...(resolution && lastResolve?.finishedAt ? { resolution: { at: lastResolve.finishedAt, result: resolution } } : {}), ...(resolveNote ? { resolveNote } : {}), ...(live ? { active: { runId: live.id, kind: live.kind, startedAt: live.startedAt } } : {}), ...(ticket ? { ticket } : {}) };
 }
 
 /**
@@ -220,6 +225,19 @@ app.whenReady().then(() => {
     if (r.kind === 'unavailable') return { ok: false, error: `Could not reach GitHub${r.error ? `: ${r.error}` : ''}.` };
     const replied = repliedThreads(r.value, getStore().draftsForWorkItem(String(workItemId)));
     return { ok: true, threads: r.value.map((t) => (replied.has(t.id) ? { ...t, replied: replied.get(t.id)! } : t)) };
+  });
+  ipcMain.handle(IPC.prStatus, async (_e, workItemId: string) => {
+    const c = getCtx();
+    const ref = c.service.prRef(String(workItemId));
+    if (!ref) return { ok: false, error: 'This work item has no pull request.' };
+    const r = await c.forge.getPullRequest(ref);
+    if (r.kind === 'absent') return { ok: false, error: 'The pull request was not found, or you do not have access to it.' };
+    if (r.kind === 'unavailable') return { ok: false, error: `Could not reach GitHub${r.error ? `: ${r.error}` : ''}.` };
+    return { ok: true, state: r.value.state, mergeable: r.value.mergeable, baseBranch: r.value.baseBranch };
+  });
+  ipcMain.handle(IPC.resolveConflicts, async (_e, workItemId: string) => {
+    const r = await getCtx().service.startResolveConflicts(String(workItemId));
+    return r.ok ? { ok: true, notes: r.notes } : { ok: false, error: r.error };
   });
   ipcMain.handle(IPC.prMakeup, async (_e, workItemId: string) => {
     const c = getCtx();
