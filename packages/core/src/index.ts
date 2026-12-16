@@ -18,3 +18,4 @@ export * from './pr-description.js';
 export * from './replies.js';
 export * from './markdown-safe.js';
 export * from './diff-lines.js';
+export * from './composition.js';
