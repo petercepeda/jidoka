@@ -5,6 +5,7 @@ import { DEFAULT_DISCLOSURE } from '@jidoka/core/prompts';
 import type { PermissionMode } from '@jidoka/core';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
+import type { CheckoutCandidate, CleanupResult } from '../../shared/api';
 import { Button } from './ui/button';
 import { SignIn } from './sign-in';
 import { Card, CardBody, CardHeader, CardTitle } from './ui/card';
@@ -46,6 +47,106 @@ const LEVELS: { value: PermissionMode; title: string; body: string }[] = [
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return <label className="flex flex-col gap-1.5"><span className="text-sm font-medium">{label}</span>{children}{hint && <span className="text-xs text-muted-foreground">{hint}</span>}</label>;
+}
+
+function formatAge(finishedAt: string): string {
+  const days = Math.floor((Date.now() - new Date(finishedAt).getTime()) / (24 * 60 * 60 * 1000));
+  if (days === 0) return 'today';
+  if (days === 1) return '1 day ago';
+  return `${days} days ago`;
+}
+
+function reasonLabel(reason: CheckoutCandidate['reason']): string {
+  return reason === 'pr_closed' ? 'pull request merged or closed' : 'run finished more than 7 days ago';
+}
+
+function CleanupSection() {
+  const [state, setState] = useState<'idle' | 'scanning' | 'removing'>('idle');
+  const [candidates, setCandidates] = useState<CheckoutCandidate[]>();
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [result, setResult] = useState<CleanupResult & { note: string }>();
+  const [error, setError] = useState<string>();
+
+  const scan = async () => {
+    setState('scanning');
+    setError(undefined);
+    setResult(undefined);
+    const r = await api.listCleanupCandidates();
+    if (!r.ok) { setError(r.error); setState('idle'); return; }
+    setCandidates(r.candidates);
+    setSelected(new Set(r.candidates.map((c) => c.runId)));
+    setState('idle');
+  };
+
+  const remove = async () => {
+    if (!selected.size) return;
+    setState('removing');
+    const r = await api.removeCheckouts([...selected]);
+    if (!r.ok) { setError(r.error); setState('removing'); setState('idle'); return; }
+    const note = r.removed === 0
+      ? 'Nothing was removed.'
+      : r.removed === 1 ? '1 checkout removed.' : `${r.removed} checkouts removed.`;
+    setResult({ ...r, note });
+    // Refresh the list after removal.
+    const after = await api.listCleanupCandidates();
+    if (after.ok) { setCandidates(after.candidates); setSelected(new Set(after.candidates.map((c) => c.runId))); }
+    setState('idle');
+  };
+
+  const toggle = (runId: string) => {
+    setSelected((s) => { const n = new Set(s); n.has(runId) ? n.delete(runId) : n.add(runId); return n; });
+  };
+
+  return (
+    <Card>
+      <CardHeader><CardTitle>Clean up checkouts</CardTitle></CardHeader>
+      <CardBody className="flex flex-col gap-3">
+        <p className="text-sm text-muted-foreground">
+          Each run creates a git worktree. Scan for ones that are safe to remove: their pull request is merged or closed, or the run finished more than 7 days ago and the worktree has no uncommitted changes or unpushed commits.
+        </p>
+        <div>
+          <Button onClick={() => void scan()} disabled={state !== 'idle'}>{state === 'scanning' ? 'Scanning…' : 'Scan'}</Button>
+        </div>
+        {error && <p role="alert" className="text-sm text-bad">{error}</p>}
+        {candidates !== undefined && candidates.length === 0 && !result && (
+          <p className="text-sm text-muted-foreground">Nothing to clean up.</p>
+        )}
+        {candidates !== undefined && candidates.length > 0 && (
+          <>
+            <div className="flex flex-col gap-1.5">
+              {candidates.map((c) => (
+                <label key={c.runId} className="flex cursor-pointer items-start gap-3 rounded-lg border border-border p-3 text-sm">
+                  <input type="checkbox" className="mt-0.5" checked={selected.has(c.runId)} onChange={() => toggle(c.runId)} />
+                  <span className="flex flex-col gap-0.5">
+                    <span className="font-medium">{c.repo}</span>
+                    <span className="text-muted-foreground">{c.branch ?? 'review checkout'} · {formatAge(c.finishedAt)} · {reasonLabel(c.reason)}</span>
+                    <span className="break-all text-xs text-muted-foreground/70">{c.checkoutPath}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            <div>
+              <Button
+                variant="primary"
+                onClick={() => void remove()}
+                disabled={selected.size === 0 || state !== 'idle'}
+              >
+                {state === 'removing' ? 'Removing…' : `Remove ${selected.size === candidates.length ? 'all' : selected.size} selected`}
+              </Button>
+            </div>
+          </>
+        )}
+        {result && (
+          <div className="flex flex-col gap-1 text-sm">
+            <p className="text-ok">{result.note}</p>
+            {result.skipped.map((s) => (
+              <p key={s.runId} className="text-warn">Skipped {s.checkoutPath}: {s.reason}</p>
+            ))}
+          </div>
+        )}
+      </CardBody>
+    </Card>
+  );
 }
 
 export function SettingsView() {
@@ -171,6 +272,8 @@ export function SettingsView() {
           </Field>
         </CardBody>
       </Card>
+
+      <CleanupSection />
 
       <div className="fixed bottom-0 left-14 right-0 z-10 border-t border-border bg-background/90 backdrop-blur">
         <div className="mx-auto flex max-w-3xl items-center gap-3 p-3 px-6">
