@@ -195,6 +195,11 @@ Build: If a pending review already exists (only one is allowed), stop and say so
 than replace it. Replies to authors attach to the pending review through the graph API,
 because the simple reply endpoint posts immediately; if that fails, put the text in the
 final message, not another posting path.
+Exception, chosen by the person: when they pick review threads on their own pull request and
+ask for them to be addressed, the replies to those threads are posted as the run finishes,
+with the byline. The picking is the approval. Nothing else is posted: new review comments
+stay pending, and resolving threads, approving and requesting changes stay the person's.
+Text written for GitHub is checked for markdown hazards first (bare HTML tags, at-mentions).
 
 **D3. Tone follows how much it matters.**
 Rule: Every drafted comment opens with a label that sets its register: Blocker and Issue

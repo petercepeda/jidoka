@@ -1,7 +1,7 @@
 import path from 'node:path';
-import type { Workspace, WorkspaceRequest, WorkspaceResult } from '@jidoka/core';
+import type { PublishResult, Workspace, WorkspaceRequest, WorkspaceResult } from '@jidoka/core';
 import type { Exec } from './exec.js';
-import { addDetachedWorktree, excludeToolDir, prepareBase, type GitCtx } from './workspace.js';
+import { addDetachedWorktree, addWorktree, excludeToolDir, prepareBase, resolveBase, type GitCtx } from './workspace.js';
 
 export interface GitWorkspaceConfig {
   /** "owner/name" -> the person's local clone. Jidoka never clones on its own. */
@@ -33,10 +33,63 @@ export class GitWorkspace implements Workspace {
       const w = await addDetachedWorktree(c, target, 'FETCH_HEAD');
       return w.ok ? { ok: true, cwd: target, notes } : { ok: false, error: w.error };
     }
+    if (req.continueBranch) {
+      // Add to the pull request's own branch: start at its remote tip, detached, and push HEAD back to it later (never forced).
+      const b = req.continueBranch;
+      const f = await this.cfg.git(['fetch', 'origin', `+refs/heads/${b}:refs/remotes/origin/${b}`], { cwd: repoDir });
+      if (f.code !== 0) return { ok: false, error: `Could not fetch the branch ${b} (is the pull request from a fork?): ${f.stderr.trim().slice(0, 200) || 'git failed'}` };
+      const w = await addDetachedWorktree(c, target, `origin/${b}`);
+      return w.ok ? { ok: true, cwd: target, notes, branch: b } : { ok: false, error: w.error };
+    }
     const base = await prepareBase(c);
     if (!base.ok) return { ok: false, error: base.error };
     notes.push(...base.notes);
+    const baseBranch = base.startPoint.startsWith('origin/') ? base.startPoint.slice(7) : undefined;
+    if (req.branch) {
+      // A branch left by an earlier attempt is never reused or overwritten: take the next free name.
+      let branch = req.branch;
+      for (let n = 2; (await this.cfg.git(['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: repoDir })).code === 0 && n < 50; n++) branch = `${req.branch}-${n}`;
+      const b = await addWorktree(c, { path: target, branch, startPoint: base.startPoint });
+      if (!b.ok) return { ok: false, error: b.error };
+      return { ok: true, cwd: target, notes, branch, ...(baseBranch ? { baseBranch } : {}) };
+    }
     const w = await addDetachedWorktree(c, target, base.startPoint);
-    return w.ok ? { ok: true, cwd: target, notes } : { ok: false, error: w.error };
+    return w.ok ? { ok: true, cwd: target, notes, ...(baseBranch ? { baseBranch } : {}) } : { ok: false, error: w.error };
+  }
+
+  /** Refuses a dirty tree (nothing is committed on the person's behalf), counts what the branch adds, and pushes it. */
+  async publish(req: { repo: string; cwd: string; branch: string; continueBranch?: string }): Promise<PublishResult> {
+    const repoDir = this.cfg.repoDirs[req.repo];
+    if (!repoDir) return { ok: false, error: `No local clone is set up for ${req.repo}.` };
+    const dirty = await this.cfg.git(['status', '--porcelain'], { cwd: req.cwd });
+    if (dirty.code !== 0) return { ok: false, error: `Could not inspect the work: ${dirty.stderr.trim().slice(0, 200)}` };
+    if (dirty.stdout.trim()) return { ok: false, error: `The run left uncommitted changes in ${req.cwd}, so nothing was pushed. Look at them, commit what you want, and open the pull request yourself.` };
+    if (req.continueBranch) {
+      // Commits added on top of the pull request's branch. Pushed fast-forward only: if someone else pushed meanwhile, this is refused.
+      const b = req.continueBranch;
+      const n = await this.cfg.git(['rev-list', '--count', `origin/${b}..HEAD`], { cwd: req.cwd });
+      if (n.code !== 0) return { ok: false, error: `Could not count the new commits: ${n.stderr.trim().slice(0, 200)}` };
+      const added = Number(n.stdout.trim());
+      if (!added) return { ok: true, commits: 0, notes: [], base: b };
+      const pushed = await this.cfg.git(['push', 'origin', `HEAD:refs/heads/${b}`], { cwd: req.cwd });
+      if (pushed.code !== 0) return { ok: false, error: `Could not push to ${b}. If someone pushed to it since this run started, run again. ${pushed.stderr.trim().slice(0, 300)}` };
+      return { ok: true, commits: added, notes: [], base: b };
+    }
+    const base = await resolveBase({ git: this.cfg.git, repoDir, appendFile: this.cfg.appendFile });
+    if (!base) return { ok: false, error: 'Could not determine the base branch.' };
+    const count = await this.cfg.git(['rev-list', '--count', `origin/${base.name}..HEAD`], { cwd: req.cwd });
+    if (count.code !== 0) return { ok: false, error: `Could not count the new commits: ${count.stderr.trim().slice(0, 200)}` };
+    const commits = Number(count.stdout.trim());
+    if (!commits) return { ok: true, commits: 0, notes: [], base: base.name };
+    const push = await this.cfg.git(['push', '--set-upstream', 'origin', req.branch], { cwd: req.cwd });
+    if (push.code !== 0) return { ok: false, error: `Could not push ${req.branch}: ${push.stderr.trim().slice(0, 300)}` };
+    // What can be counted is counted by git, for the description. Failing to count leaves the facts out; it never blocks the push.
+    const log = await this.cfg.git(['log', '--format=%s', '--reverse', `origin/${base.name}..HEAD`], { cwd: req.cwd });
+    const stat = await this.cfg.git(['diff', '--numstat', `origin/${base.name}...HEAD`], { cwd: req.cwd });
+    const facts = log.code === 0 && stat.code === 0 ? {
+      commits: log.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
+      files: stat.stdout.split(/\r?\n/).filter(Boolean).map((l) => { const [a, d, ...rest] = l.split('\t'); return { path: rest.join('\t'), additions: Number(a) || 0, deletions: Number(d) || 0 }; }).filter((f) => f.path),
+    } : undefined;
+    return { ok: true, commits, notes: [], base: base.name, ...(facts ? { facts } : {}) };
   }
 }

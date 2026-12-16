@@ -15,6 +15,9 @@
     "./demo": "./src/demo.ts",
     "./review": "./src/review.ts",
     "./settings": "./src/settings.ts",
-    "./prompts": "./src/prompts/shared.ts"
+    "./prompts": "./src/prompts/shared.ts",
+    "./model": "./src/model.ts",
+    "./runs": "./src/runs.ts",
+    "./replies": "./src/replies.ts"
   }
 }

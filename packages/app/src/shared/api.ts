@@ -1,8 +1,51 @@
 import type { InboxRow } from '@jidoka/core/inbox';
 import type { Settings } from '@jidoka/core/settings';
 import type { ReviewDraftContent, ReviewDraftView, SendReviewResult } from '@jidoka/core/review';
+import type { ReplyDraftContent, ReplyDraftView, SendRepliesResult } from '@jidoka/core/replies';
 
-export interface WorkItemView { row: InboxRow; reviews: ReviewDraftView[] }
+import type { RunKind, RunStatus } from '@jidoka/core/model';
+
+/** How ready the ticket is to build, from the rubric. Only what could be decided is scored (G3). */
+export interface AuditView {
+  readiness: { score?: number; grade?: 'ready' | 'needs_pass' | 'not_ready'; label?: string };
+  hygiene: { score?: number; grade?: 'ready' | 'needs_pass' | 'not_ready'; label?: string };
+  /** What to add to make it ready, from the failed readiness checks. */
+  asks: { title: string; asks: string; detail?: string }[];
+}
+export interface TicketView { key: string; title: string; description: string; url?: string; labels: string[]; audit?: AuditView; error?: string }
+export interface BuildView { runId: string; status: RunStatus; startedAt: string; branch?: string; prUrl?: string; /** What happened after the run, in words. */ note?: string }
+/** A run that is working now, of any kind, so a review in progress is not mistaken for the build. */
+export interface ActiveRun { runId: string; kind: RunKind; startedAt: string }
+/** One unresolved conversation on the pull request, with the words in it. */
+export interface ThreadView { id: string; path?: string; line?: number; outdated: boolean; /** Already answered in Jidoka: a reply is drafted, or posted. */ replied?: 'drafted' | 'posted'; comments: { author: string; body: string; createdAt: string }[] }
+export interface WorkItemView {
+  row: InboxRow;
+  reviews: ReviewDraftView[];
+  /** Present for work items that came from an issue. */
+  ticket?: TicketView;
+  builds: BuildView[];
+  active?: ActiveRun;
+  /** The pull request this work item is about, when there is one. */
+  prUrl?: string;
+  /** Drafted replies to review comments, waiting to go into the person's pending review. */
+  replies: ReplyDraftView[];
+  /** How the last address-comments run ended, when it did not produce replies. */
+  addressNote?: string;
+}
+/** One open issue or pull request on a configured repository, for choosing from a list. */
+export interface Candidate {
+  kind: 'issue' | 'pr';
+  number: number;
+  title: string;
+  url: string;
+  labels: string[];
+  author?: string;
+  draft?: boolean;
+  updatedAt?: string;
+  /** Set when it is already a work item, so the picker can open it instead of adding it twice. */
+  workItemId?: string;
+}
+export type AddResult = { ok: true; kind: 'issue' | 'review'; workItemId?: string; notes: string[] } | { ok: false; error: string };
 
 /** The only surface the page can reach. Everything crosses as plain data (design I3). */
 export interface JidokaApi {
@@ -11,12 +54,31 @@ export interface JidokaApi {
   loadSampleData(): Promise<InboxRow[]>;
   workItem(id: string): Promise<WorkItemView | undefined>;
   /** Creates a pending review on the code host from the (possibly edited) draft. Never submits it. */
-  sendReview(draftId: string, content: ReviewDraftContent): Promise<SendReviewResult>;
+  sendReview(draftId: string, content: ReviewDraftContent, replace?: boolean): Promise<SendReviewResult>;
   discardDraft(draftId: string): Promise<void>;
   /** Rebuilds the sample data from scratch. Refuses if the store holds anything but sample data. */
   resetSampleData(): Promise<InboxRow[]>;
-  /** Starts a read-only review of a pull request given as a GitHub URL or owner/repo#number. */
-  startReview(text: string): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
+  /** An issue URL files the issue as a work item. A pull request URL (or owner/repo#number) starts a read-only review. */
+  addLink(text: string): Promise<AddResult>;
+  /** Open issues or pull requests on one of the configured repositories. */
+  listCandidates(repo: string, kind: 'issue' | 'pr'): Promise<{ ok: true; items: Candidate[] } | { ok: false; error: string }>;
+  /** Adds one issue (files it) or pull request (starts a review) by number, on a configured repository. */
+  addItem(repo: string, kind: 'issue' | 'pr', number: number): Promise<AddResult>;
+  /** Implements the work item's issue on its own branch and opens a draft pull request. */
+  startBuild(workItemId: string): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
+  /** For a build that finished and pushed but whose pull request did not open: tries opening it again, without rebuilding. */
+  retryPullRequest(workItemId: string): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
+  /** Reviews the pull request a build opened, on the same work item. */
+  reviewPullRequest(workItemId: string, prUrl: string): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
+  /** The pull request's unresolved comment threads, read live from GitHub. */
+  listThreads(workItemId: string): Promise<{ ok: true; threads: ThreadView[] } | { ok: false; error: string }>;
+  /** Works through the chosen threads on the pull request's own branch, pushes the commits, and drafts a reply per thread. */
+  addressThreads(workItemId: string, threadIds: string[]): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
+  /** Posts the (possibly edited) replies on their threads. For a draft whose automatic post failed. */
+  sendReplies(draftId: string, content: ReplyDraftContent): Promise<SendRepliesResult>;
+  stopRun(runId: string): Promise<boolean>;
+  /** What a running run is doing right now, read from its event stream. */
+  runActivity(runId: string): Promise<{ line?: string; steps: number }>;
   getSettings(): Promise<{ settings: Settings; problems: string[] }>;
   saveSettings(s: Settings): Promise<{ ok: true; note?: string } | { ok: false; problems: string[] }>;
   /** Native folder picker. Undefined when cancelled. */
@@ -24,8 +86,10 @@ export interface JidokaApi {
   checkPath(p: string): Promise<{ exists: boolean; isGitRepo: boolean }>;
   /** Runs the tool's own version or login check, so a wrong path is found before a run fails. */
   testTool(tool: 'claude' | 'gh', bin: string): Promise<{ ok: boolean; detail: string }>;
+  /** Opens a terminal window running the agent program's own sign-in. This app never sees the credential. */
+  signIn(bin: string): Promise<{ ok: boolean; detail: string }>;
   /** Called whenever stored state changes in the background. Returns an unsubscribe function. */
   onChange(cb: () => void): () => void;
 }
 
-export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', startReview: 'jidoka:start-review', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', changed: 'jidoka:changed' } as const;
+export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', signIn: 'jidoka:sign-in', changed: 'jidoka:changed' } as const;

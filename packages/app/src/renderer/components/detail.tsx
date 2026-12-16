@@ -7,6 +7,10 @@ import { api } from '@/lib/api';
 import type { WorkItemView } from '../../shared/api';
 import { Badge } from './ui/badge';
 import { ReviewPanel } from './review-panel';
+import { ReplyPanel } from './reply-panel';
+import { ThreadsCard } from './threads-card';
+import { ActiveRunCard } from './active-run';
+import { TicketPanel } from './ticket-panel';
 import { Card, CardBody, CardHeader, CardTitle } from './ui/card';
 
 const Stat = ({ label, value, hint, small }: { label: string; value: string; hint?: string; small?: boolean }) => (
@@ -26,6 +30,17 @@ export function Detail({ row }: { row: InboxRow }) {
   const refresh = useCallback(() => api.workItem(row.id).then(setView), [row.id]);
   useEffect(() => { void refresh(); }, [refresh, row.updatedAt, row.pendingDrafts, row.runCount, row.attention]);
   useEffect(() => { setView(undefined); }, [row.id]);
+  const [tab, setTab] = useState<'overview' | 'review' | 'comments'>('overview');
+  const [openThreads, setOpenThreads] = useState<number>();
+  useEffect(() => { setTab('overview'); setOpenThreads(undefined); }, [row.id]);
+  const showReview = !!view && (!!view.prUrl || view.reviews.length > 0);
+  // A dot means Jidoka is waiting on you. Counts are counted, not guessed.
+  const failedBuild = view?.builds[0]?.status === 'failed' || (!!view?.builds[0]?.note && !view.builds[0].prUrl && view.builds[0].status === 'complete');
+  const tabs: { id: 'overview' | 'review' | 'comments'; label: string; dot?: boolean; count?: number }[] = [
+    { id: 'overview', label: 'Overview', dot: failedBuild },
+    ...(showReview ? [{ id: 'review' as const, label: 'Review', dot: !!view?.reviews.some((r) => r.status === 'draft') }] : []),
+    ...(view?.prUrl ? [{ id: 'comments' as const, label: 'Comments', dot: !!view.replies.some((r) => r.status === 'draft') || !!view.addressNote, ...(openThreads !== undefined ? { count: openThreads } : {}) }] : []),
+  ];
   const unrecorded = row.series.filter((r) => r.costUsd === undefined).length;
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-4 p-6">
@@ -38,16 +53,29 @@ export function Detail({ row }: { row: InboxRow }) {
         <p className="mt-1 text-sm text-muted-foreground">{row.reason}</p>
       </header>
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        <Stat label="Spent" value={usd(row.usage?.costUsd)} hint={row.usage ? undefined : 'not recorded'} />
-        <Stat small label="Tokens in / out" value={`${compact(row.usage?.tokensIn)} / ${compact(row.usage?.tokensOut)}`} />
-        <Stat label="Runs" value={String(row.runCount)} />
-        <Stat label="Drafts waiting" value={String(row.pendingDrafts)} />
-      </div>
+      {view?.active && view.active.kind !== 'implement' && <ActiveRunCard run={view.active} refresh={() => void refresh()} />}
 
-      {view?.reviews.map((r) => (
-        <ReviewPanel key={r.id} view={r} onSend={async (c) => { const res = await api.sendReview(r.id, c); if (res.ok) void refresh(); return res; }} onDiscard={() => void api.discardDraft(r.id).then(refresh)} />
-      ))}
+      <nav role="tablist" aria-label="Work item" className="flex gap-1 border-b border-border">
+        {tabs.map((t) => (
+          <button key={t.id} role="tab" id={`tab-${t.id}`} aria-selected={tab === t.id} aria-controls={`panel-${t.id}`} onClick={() => setTab(t.id)}
+            className={`relative -mb-px flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-primary ${tab === t.id ? 'border-primary font-medium text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'}`}>
+            {t.label}
+            {t.count !== undefined && t.count > 0 && <span className="rounded-full bg-muted px-1.5 text-xs tabular-nums text-muted-foreground">{t.count}</span>}
+            {t.dot && <span role="img" aria-label="needs your attention" className="size-2 rounded-full bg-primary" />}
+          </button>
+        ))}
+      </nav>
+
+      {/* Every panel stays mounted, so the comments are read in the background and the tab can show how many are open. */}
+      <div role="tabpanel" id="panel-overview" aria-labelledby="tab-overview" hidden={tab !== 'overview'} className={`flex-col gap-4 ${tab === 'overview' ? 'flex' : 'hidden'}`}>
+        {view && <TicketPanel view={view} refresh={() => void refresh()} />}
+
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <Stat label="Spent" value={usd(row.usage?.costUsd)} hint={row.usage ? undefined : 'not recorded'} />
+          <Stat small label="Tokens in / out" value={`${compact(row.usage?.tokensIn)} / ${compact(row.usage?.tokensOut)}`} />
+          <Stat label="Runs" value={String(row.runCount)} />
+          <Stat label="Drafts waiting" value={String(row.pendingDrafts)} />
+        </div>
 
       <Card>
         <CardHeader><CardTitle>Cost per run</CardTitle></CardHeader>
@@ -84,6 +112,25 @@ export function Detail({ row }: { row: InboxRow }) {
           </ol>
         </CardBody>
       </Card>
+      </div>
+
+      {showReview && (
+        <div role="tabpanel" id="panel-review" aria-labelledby="tab-review" hidden={tab !== 'review'} className={`flex-col gap-4 ${tab === 'review' ? 'flex' : 'hidden'}`}>
+          {view?.reviews.length === 0 && <p className="text-sm text-muted-foreground">No review drafted yet. Use "Review this pull request" on the Overview tab.</p>}
+          {view?.reviews.map((r) => (
+            <ReviewPanel key={r.id} view={r} onSend={async (c, replace) => { const res = await api.sendReview(r.id, c, replace); if (res.ok) void refresh(); return res; }} onDiscard={() => void api.discardDraft(r.id).then(refresh)} />
+          ))}
+        </div>
+      )}
+
+      {view?.prUrl && (
+        <div role="tabpanel" id="panel-comments" aria-labelledby="tab-comments" hidden={tab !== 'comments'} className={`flex-col gap-4 ${tab === 'comments' ? 'flex' : 'hidden'}`}>
+          <ThreadsCard view={view} refresh={() => void refresh()} onCount={setOpenThreads} />
+          {view.replies.map((r) => (
+            <ReplyPanel key={r.id} view={r} onSend={async (c) => { const res = await api.sendReplies(r.id, c); void refresh(); return res; }} onDiscard={() => void api.discardDraft(r.id).then(refresh)} />
+          ))}
+        </div>
+      )}
     </div>
   );
 }

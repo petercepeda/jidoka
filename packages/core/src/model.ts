@@ -93,6 +93,8 @@ export interface Run {
   findingsCapturedAt?: string;
   /** What the run was told, kept so a resume knows why it exists (F4). */
   brief?: string;
+  /** The pull request a build run opened. Recorded, not discovered by guessing (C1). */
+  prUrl?: string;
 }
 
 export type DraftKind = 'review' | 'reply' | 'ticket_text' | 'subtasks' | 'note';

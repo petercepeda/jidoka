@@ -1,11 +1,16 @@
 import type { RiskGrade } from '../risk/grade.js';
 
 /** The one fixed line that discloses agent speech (D1). A literal in one place; runs never reword it. */
-export const DEFAULT_DISCLOSURE = '_Drafted by an AI agent on behalf of the reviewer._';
+export const DEFAULT_DISCLOSURE = '🤖 _Posted by Jidoka on my behalf._';
+
+/** The fenced block an address-comments run ends with: one reply per thread. */
+export const REPLIES_BLOCK = 'jidoka-replies';
 
 export const LABELS = ['Blocker', 'Issue', 'Question', 'Suggestion', 'Nit', 'Praise'] as const;
 export type Label = (typeof LABELS)[number];
 /** Sentence caps apply to explanation, not to the fix itself (D3). */
+/** Shown on posted reviews: in the counts line and as a prefix on each comment. */
+export const LABEL_EMOJI: Record<Label, string> = { Blocker: '🚫', Issue: '⚠️', Question: '❓', Suggestion: '💡', Nit: '🧹', Praise: '🎉' };
 export const LABEL_CAPS: Record<Label, number> = { Blocker: 3, Issue: 2, Question: 2, Suggestion: 1, Nit: 1, Praise: 1 };
 
 export interface TicketText {

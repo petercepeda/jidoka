@@ -10,7 +10,7 @@ import { PrOverview } from './pr-overview';
 const LABEL_TONE: Record<Label, 'bad' | 'warn' | 'primary' | 'neutral' | 'ok'> = { Blocker: 'bad', Issue: 'warn', Question: 'primary', Suggestion: 'neutral', Nit: 'neutral', Praise: 'ok' };
 const area = 'w-full resize-y rounded-lg border border-border bg-muted/50 px-3 py-2 text-sm leading-relaxed focus-visible:outline-2 focus-visible:outline-primary';
 
-export function ReviewPanel({ view, onSend, onDiscard }: { view: ReviewDraftView; onSend: (c: ReviewDraftContent) => Promise<SendReviewResult>; onDiscard: () => void }) {
+export function ReviewPanel({ view, onSend, onDiscard }: { view: ReviewDraftView; onSend: (c: ReviewDraftContent, replace?: boolean) => Promise<SendReviewResult>; onDiscard: () => void }) {
   const [content, setContent] = useState<ReviewDraftContent | undefined>(view.content);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<SendReviewResult>();
@@ -22,7 +22,7 @@ export function ReviewPanel({ view, onSend, onDiscard }: { view: ReviewDraftView
   const setComment = (i: number, patch: Partial<ReviewDraftContent['comments'][number]>) =>
     set({ comments: content.comments.map((c, j) => (j === i ? { ...c, ...patch, ...(patch.body !== undefined ? { label: commentLabel(patch.body) } : {}) } : c)) });
 
-  const send = async () => { setBusy(true); try { setResult(await onSend(content)); } finally { setBusy(false); } };
+  const send = async (replace?: boolean) => { setBusy(true); try { setResult(await onSend(content, replace)); } finally { setBusy(false); } };
 
   return (
     <Card>
@@ -56,13 +56,19 @@ export function ReviewPanel({ view, onSend, onDiscard }: { view: ReviewDraftView
         </ul>
 
         <div className="flex flex-col gap-2 border-t border-border pt-3">
-          <p className="text-xs text-muted-foreground">{preview.comments.length} of {content.comments.length} comments will be sent, with the summary and a line saying an agent drafted it. Nothing is submitted: you choose Approve, Comment or Request changes on GitHub.</p>
-          {result && !result.ok && <p role="alert" className="text-sm text-bad">{result.existingPending ? 'You already have a pending review on this pull request. Submit or discard it on GitHub first.' : result.error}</p>}
+          <p className="text-xs text-muted-foreground">{preview.comments.length} of {content.comments.length} comments will be sent, with your summary, the counts, the merge risk and a byline saying Jidoka posted it for you. Nothing is submitted: you choose Approve, Comment or Request changes on GitHub.</p>
+          {result && !result.ok && !result.existingPending && <p role="alert" className="text-sm text-bad">{result.error}</p>}
+          {result && !result.ok && result.existingPending && (
+            <div role="alert" className="flex flex-col gap-2 rounded-lg border border-warn/40 p-3 text-sm">
+              <p>You already have a pending review on this pull request. Replacing it deletes it on GitHub, including any comments you added there yourself.</p>
+              <div><Button size="sm" variant="primary" onClick={() => void send(true)} disabled={busy}>{busy ? 'Replacing…' : 'Replace my pending review'}</Button></div>
+            </div>
+          )}
           {sent ? (
             <p className="text-sm text-ok">Pending review created. Open the pull request on GitHub to look it over and submit it.</p>
           ) : (
             <div className="flex gap-2">
-              <Button variant="primary" onClick={send} disabled={busy}>{busy ? 'Creating…' : 'Create pending review on GitHub'}</Button>
+              <Button variant="primary" onClick={() => void send()} disabled={busy}>{busy ? 'Creating…' : 'Create pending review on GitHub'}</Button>
               <Button variant="ghost" onClick={onDiscard} disabled={busy}>Discard draft</Button>
             </div>
           )}

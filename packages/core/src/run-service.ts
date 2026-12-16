@@ -8,6 +8,9 @@ import { resolveSensitiveList } from './risk/policy.js';
 import { parseReviewDraft, riskSnapshot, serializeReview } from './review.js';
 import { closingResult, outcomePatch, parseStream } from './runs.js';
 import type { Store } from './store.js';
+import type { TicketProvider } from './tickets.js';
+import { parseAgentPr, renderPrBody, type PrFacts } from './pr-description.js';
+import { parseReplies, serializeReplies, type ReplyDraftContent } from './replies.js';
 
 export interface WorkspaceRequest {
   runId: string;
@@ -15,19 +18,32 @@ export interface WorkspaceRequest {
   repo: string;
   /** Read this pull request's head, detached. */
   pullNumber?: number;
+  /** Build runs: cut this new branch from the freshly fetched base. */
+  branch?: string;
+  /** Address runs: check out the tip of this existing remote branch (the pull request's own), to add commits to it. */
+  continueBranch?: string;
 }
-export type WorkspaceResult = { ok: true; cwd: string; notes: string[] } | { ok: false; error: string };
+export type WorkspaceResult = { ok: true; cwd: string; notes: string[]; baseBranch?: string; /** The branch actually cut, when the requested name was taken. */ branch?: string } | { ok: false; error: string };
+export type PublishResult = { ok: true; commits: number; notes: string[]; /** The base branch the commits were counted against. */ base?: string; /** Counted from git, for the pull request description. */ facts?: PrFacts } | { ok: false; error: string };
 /** Where a run works. The first implementation is git worktrees; the service does not care. */
-export interface Workspace { prepare(req: WorkspaceRequest): Promise<WorkspaceResult> }
+export interface Workspace {
+  prepare(req: WorkspaceRequest): Promise<WorkspaceResult>;
+  /** After a build run: refuse a dirty tree, count what the branch adds to its base, and push it. */
+  publish?(req: { repo: string; cwd: string; branch: string; /** Add to this existing remote branch instead of publishing a new one. */ continueBranch?: string }): Promise<PublishResult>;
+}
 
 export interface RunServiceDeps {
   store: Store;
   runner: AgentRunner;
   workspace: Workspace;
-  forge: Pick<Forge, 'getPullRequest' | 'changedFiles' | 'readFileAtBase'>;
+  forge: Pick<Forge, 'getPullRequest' | 'changedFiles' | 'readFileAtBase' | 'openPullRequest' | 'findPullRequestByBranch' | 'unresolvedThreads'>;
+  /** Where tickets are read from. Absent means ticket work is unavailable, and the app says so. */
+  tickets?: TicketProvider;
   allowedModes: readonly PermissionMode[];
   wantedMode?: PermissionMode;
   streamPath: (runId: string) => string;
+  /** Called with a reply draft's id once it is filed, so replies can go into the person's pending review without another click. */
+  onReplyDraft?: (draftId: string) => Promise<unknown>;
   disclosure?: string;
   now?: () => Date;
   /** Called whenever stored state changed, so the UI can refresh. */
@@ -46,6 +62,19 @@ export function parsePullRequestRef(text: string): PullRequestRef | undefined {
   const m = url ?? short;
   return m ? { repo: m[1]!, number: Number(m[2]), url: `https://github.com/${m[1]}/pull/${m[2]}` } : undefined;
 }
+export interface IssueRef { repo: string; number: number; url: string }
+/** Accepts an issue URL only: "owner/repo#12" is ambiguous with a pull request. */
+export function parseIssueRef(text: string): IssueRef | undefined {
+  const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)(?:[/?#].*)?$/.exec(text.trim());
+  return m ? { repo: m[1]!, number: Number(m[2]), url: `https://github.com/${m[1]}/issues/${m[2]}` } : undefined;
+}
+export const issueKey = (r: Pick<IssueRef, 'repo' | 'number'>) => `${r.repo}#${r.number}`;
+/** A work item that came from an issue, as opposed to one made by reviewing a pull request. */
+export const isIssueItem = (w: Pick<WorkItem, 'ticket'>) => !!w.ticket?.url?.includes('/issues/');
+export const branchFor = (number: number, title: string) => {
+  const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/g, '');
+  return `jidoka/${number}${slug ? `-${slug}` : ''}`;
+};
 export const prKey = (r: Pick<PullRequestRef, 'repo' | 'number'>) => `${r.repo}#${r.number}`;
 
 /** Starts and settles runs, and turns a finished review run into a draft. One place owns this (A6). */
@@ -66,10 +95,12 @@ export class RunService {
   }
 
   /** Reads the pull request, counts the facts, starts a read-only review run, and files its result as a draft. */
-  async startReview(prRef: PullRequestRef): Promise<StartResult> {
+  async startReview(prRef: PullRequestRef, opts: { workItemId?: string } = {}): Promise<StartResult> {
     const { store, forge } = this.d;
     const key = prKey(prRef);
-    const existing = store.findWorkItemByTicket(GITHUB, key);
+    // Reviewing the pull request a build run opened happens on that same work item.
+    const existing = opts.workItemId ? store.getWorkItem(opts.workItemId) : store.findWorkItemByTicket(GITHUB, key);
+    if (opts.workItemId && !existing) return { ok: false, error: 'That work item no longer exists.' };
     const workItemId = existing?.id ?? newId('wi', this.now());
     if (!this.guard.tryAcquire(workItemId, 'review')) return { ok: false, error: 'A review is already running for this pull request.' };
     const fail = (error: string): StartResult => { this.guard.release(workItemId, 'review'); return { ok: false, error }; };
@@ -89,12 +120,17 @@ export class RunService {
     const ws = await this.d.workspace.prepare({ runId, kind: 'review', repo: prRef.repo, pullNumber: prRef.number });
     if (!ws.ok) return fail(ws.error);
 
-    if (!existing) store.createWorkItem({ id: workItemId, title: pr.value.title, ticket: { provider: GITHUB, key }, createdAt: this.now().toISOString() });
+    if (!existing) store.createWorkItem({ id: workItemId, title: pr.value.title, ticket: { provider: GITHUB, key, url: prRef.url }, createdAt: this.now().toISOString() });
     const run: Run = { id: runId, workItemId, kind: 'review', status: 'running', startedAt: this.now().toISOString(), repo: prRef.repo, branch: pr.value.headBranch, checkoutPath: ws.cwd, brief: `Review of ${key}` };
     store.insertRun(run);
     this.d.onChange?.();
 
-    const prompt = buildPrompt({ kind: 'review', prUrl: prRef.url, risk, baseBranch: pr.value.baseBranch, ...(this.d.disclosure ? { disclosure: this.d.disclosure } : {}) });
+    // The issue this change answers, so acceptance criteria are checked instead of guessed at. Unreadable means no ticket, never a guess.
+    let ticketText: { key: string; title: string; description: string } | undefined;
+    if (existing?.ticket && isIssueItem(existing) && this.d.tickets) {
+      try { const t = await this.d.tickets.getTicket(existing.ticket.key); if (t) ticketText = { key: t.key, title: t.title, description: t.description }; } catch { /* review without it */ }
+    }
+    const prompt = buildPrompt({ kind: 'review', prUrl: prRef.url, risk, baseBranch: pr.value.baseBranch, files: files.value.map((f) => f.path), ...(ticketText ? { ticket: ticketText } : {}), ...(this.d.disclosure ? { disclosure: this.d.disclosure } : {}) });
     const handle = this.d.runner.start({ runId, workItemId, kind: 'review', prompt, cwd: ws.cwd, permissionMode: mode.mode, streamPath: this.d.streamPath(runId) });
     this.handles.set(runId, handle);
 
@@ -111,6 +147,10 @@ export class RunService {
         const final = store.getRun(runId);
         if (final?.status === 'complete' && final.findings?.trim()) {
           const { content } = parseReviewDraft(final.findings, { prRef, prTitle: pr.value.title, risk: riskSnapshot(risk) });
+          // A newer review replaces the open drafts for this pull request, so they do not pile up. An empty one replaces nothing.
+          if (content.summary || content.comments.length) {
+            for (const d of store.draftsForWorkItem(workItemId)) if (d.kind === 'review' && d.status === 'draft') store.setDraftStatus(d.id, 'discarded');
+          }
           store.insertDraft({ id: newId('dr', this.now()), workItemId, runId, kind: 'review', body: serializeReview(content), status: 'draft', createdAt: finishedAt });
         }
       }
@@ -120,6 +160,202 @@ export class RunService {
     }).finally(() => { this.handles.delete(runId); this.guard.release(workItemId, 'review'); this.d.onChange?.(); });
 
     return { ok: true, runId, workItemId, notes, done };
+  }
+
+  /** The pull request a work item is about: the one it was made from, or the one its build opened. */
+  prRef(workItemId: string): PullRequestRef | undefined {
+    const { store } = this.d;
+    const item = store.getWorkItem(workItemId);
+    if (!item) return undefined;
+    if (item.ticket && !isIssueItem(item)) return parsePullRequestRef(item.ticket.url ?? item.ticket.key);
+    const run = [...store.runsForWorkItem(workItemId)].reverse().find((r) => r.prUrl);
+    return run?.prUrl ? parsePullRequestRef(run.prUrl) : undefined;
+  }
+
+  /**
+   * Works through the chosen unresolved threads on the pull request's own branch: fixes what is right to fix,
+   * pushes the commits, and drafts one reply per thread for the person to add to their pending review.
+   */
+  async startAddressComments(workItemId: string, threadIds: string[]): Promise<StartResult> {
+    const { store, forge, tickets } = this.d;
+    const item = store.getWorkItem(workItemId);
+    if (!item) return { ok: false, error: 'That work item no longer exists.' };
+    const prRef = this.prRef(workItemId);
+    if (!prRef) return { ok: false, error: 'This work item has no pull request yet.' };
+    if (!threadIds.length) return { ok: false, error: 'Pick at least one comment to address.' };
+    if (store.runsForWorkItem(workItemId).some((r) => r.status === 'running')) return { ok: false, error: 'Another run is working on this item. Wait for it to finish.' };
+    if (!this.guard.tryAcquire(workItemId, 'address_comments')) return { ok: false, error: 'Comments are already being addressed for this pull request.' };
+    const fail = (error: string): StartResult => { this.guard.release(workItemId, 'address_comments'); return { ok: false, error }; };
+
+    const mode = resolvePermissionMode(this.d.wantedMode ?? 'bypassPermissions', this.d.allowedModes);
+    if ('refused' in mode) return fail(mode.refused);
+
+    const pr = await forge.getPullRequest(prRef);
+    if (pr.kind === 'absent') return fail(`Pull request ${prKey(prRef)} was not found.`);
+    if (pr.kind === 'unavailable') return fail(`Could not reach the code host to read ${prKey(prRef)}${pr.error ? `: ${pr.error}` : ''}.`);
+    if (pr.value.state !== 'open') return fail(`The pull request is ${pr.value.state}, so there is no branch to add to.`);
+    const all = await forge.unresolvedThreads(prRef);
+    if (all.kind !== 'found') return fail('Could not read the review threads. Try again.');
+    const picked = all.value.filter((t) => threadIds.includes(t.id));
+    if (!picked.length) return fail('Those comments are no longer open. Refresh the list.');
+
+    const head = pr.value.headBranch;
+    let ticketText: { key: string; title: string; description: string } | undefined;
+    if (isIssueItem(item) && item.ticket && tickets) {
+      try { const t = await tickets.getTicket(item.ticket.key); if (t) ticketText = { key: t.key, title: t.title, description: t.description }; } catch { /* without it */ }
+    }
+
+    const runId = newId('run', this.now());
+    const ws = await this.d.workspace.prepare({ runId, kind: 'address_comments', repo: prRef.repo, continueBranch: head });
+    if (!ws.ok) return fail(ws.error);
+    store.insertRun({ id: runId, workItemId, kind: 'address_comments', status: 'running', startedAt: this.now().toISOString(), repo: prRef.repo, branch: head, checkoutPath: ws.cwd, brief: `Address ${picked.length} comment${picked.length === 1 ? '' : 's'} on ${prKey(prRef)}` });
+    this.d.onChange?.();
+
+    const prompt = buildPrompt({ kind: 'address_comments', prUrl: prRef.url, threads: picked, baseBranch: pr.value.baseBranch, branch: head, ...(ticketText ? { ticket: ticketText } : {}) });
+    const handle = this.d.runner.start({ runId, workItemId, kind: 'address_comments', prompt, cwd: ws.cwd, permissionMode: mode.mode, streamPath: this.d.streamPath(runId) });
+    this.handles.set(runId, handle);
+
+    const notes = [...ws.notes, ...(mode.note ? [mode.note] : [])];
+    const done = handle.done.then(async (r) => {
+      const finishedAt = this.now().toISOString();
+      if (r.startError) { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt, findings: r.startError, findingsCapturedAt: finishedAt }); return; }
+      store.updateRun(runId, {
+        ...outcomePatch({ ...(r.exitCode !== undefined ? { exitCode: r.exitCode } : {}), signalled: r.signalled, events: r.events }, finishedAt),
+        ...(r.effectiveCwd ? { checkoutPath: r.effectiveCwd } : {}),
+      });
+      if (store.getRun(runId)?.status !== 'complete') return;
+      const say = (findings: string): void => { store.updateRun(runId, { findings, findingsCapturedAt: this.now().toISOString() }); };
+      if (!this.d.workspace.publish) return say('This workspace cannot publish, so the changes stay local.');
+      // Pushed before the replies exist: a reply must never say "fixed" about code that is not on the branch.
+      const pub = await this.d.workspace.publish({ repo: prRef.repo, cwd: ws.cwd, branch: head, continueBranch: head });
+      if (!pub.ok) return say(pub.error);
+      const { replies, problems } = parseReplies(r.finalMessage, picked);
+      const content: ReplyDraftContent = { prRef, prTitle: pr.value.title, branch: head, pushed: pub.commits, replies, problems };
+      // A newer set replaces the open drafts for this pull request, so they do not pile up.
+      for (const d of store.draftsForWorkItem(workItemId)) if (d.kind === 'reply' && d.status === 'draft') store.setDraftStatus(d.id, 'discarded');
+      const draftId = newId('dr', this.now());
+      store.insertDraft({ id: draftId, workItemId, runId, kind: 'reply', body: serializeReplies(content), status: 'draft', createdAt: finishedAt });
+      store.updateRun(runId, { findings: '' });
+      try { await this.d.onReplyDraft?.(draftId); } catch { /* the draft stays open for the person to send */ }
+    }).catch((e: unknown) => {
+      try { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt: this.now().toISOString(), findings: `Bookkeeping failed: ${(e as Error).message}` }); } catch { /* store gone */ }
+    }).finally(() => { this.handles.delete(runId); this.guard.release(workItemId, 'address_comments'); this.d.onChange?.(); });
+
+    return { ok: true, runId, workItemId, notes, done };
+  }
+
+  /** Reads an issue, and files it as a work item. Idempotent: the same issue is one work item (A5). */
+  async importIssue(ref: IssueRef): Promise<{ ok: true; workItemId: string; existed: boolean } | { ok: false; error: string }> {
+    const { store, tickets } = this.d;
+    if (!tickets) return { ok: false, error: 'No ticket source is connected.' };
+    const key = issueKey(ref);
+    const existing = store.findWorkItemByTicket(GITHUB, key);
+    if (existing) return { ok: true, workItemId: existing.id, existed: true };
+    let ticket;
+    try { ticket = await tickets.getTicket(key); } catch (e) { return { ok: false, error: `Could not read ${key}: ${(e as Error).message}` }; }
+    if (!ticket) return { ok: false, error: `Issue ${key} was not found, or you do not have access to it.` };
+    const id = newId('wi', this.now());
+    store.createWorkItem({ id, title: ticket.title, ticket: { provider: GITHUB, key, url: ref.url }, createdAt: this.now().toISOString() });
+    this.d.onChange?.();
+    return { ok: true, workItemId: id, existed: false };
+  }
+
+  /** Implements the work item's issue on its own branch, then pushes and opens a DRAFT pull request (C1). */
+  async startBuild(workItemId: string): Promise<StartResult> {
+    const { store, tickets, forge } = this.d;
+    const item = store.getWorkItem(workItemId);
+    if (!item?.ticket || !isIssueItem(item)) return { ok: false, error: 'This work item has no issue to build from.' };
+    if (!tickets) return { ok: false, error: 'No ticket source is connected.' };
+    const key = item.ticket.key;
+    const m = /^(.+)#(\d+)$/.exec(key);
+    if (!m) return { ok: false, error: `Unrecognised ticket key ${key}.` };
+    const repo = m[1]!, number = Number(m[2]);
+    if (!this.guard.tryAcquire(workItemId, 'implement')) return { ok: false, error: 'A build is already running for this ticket.' };
+    const fail = (error: string): StartResult => { this.guard.release(workItemId, 'implement'); return { ok: false, error }; };
+
+    const mode = resolvePermissionMode(this.d.wantedMode ?? 'bypassPermissions', this.d.allowedModes);
+    if ('refused' in mode) return fail(mode.refused);
+
+    let ticket;
+    try { ticket = await tickets.getTicket(key); } catch (e) { return fail(`Could not read ${key}: ${(e as Error).message}`); }
+    if (!ticket) return fail(`Issue ${key} was not found, or you do not have access to it.`);
+
+    // A branch from an earlier build still holding unreviewed work is not ours to overwrite.
+    const priorOpen = store.runsForWorkItem(workItemId).find((r) => r.kind === 'implement' && r.prUrl);
+    if (priorOpen) return fail(`A pull request is already open for this ticket (${priorOpen.prUrl}).`);
+
+    const runId = newId('run', this.now());
+    const ws = await this.d.workspace.prepare({ runId, kind: 'implement', repo, branch: branchFor(number, ticket.title) });
+    if (!ws.ok) return fail(ws.error);
+    const branch = ws.branch ?? branchFor(number, ticket.title);
+    const base = ws.baseBranch ?? 'main';
+
+    store.insertRun({ id: runId, workItemId, kind: 'implement', status: 'running', startedAt: this.now().toISOString(), repo, branch, checkoutPath: ws.cwd, brief: `Build ${key}` });
+    this.d.onChange?.();
+
+    const prompt = buildPrompt({ kind: 'implement', ticket: { key, title: ticket.title, description: ticket.description }, mode: 'auto', planState: 'none', baseBranch: base, branch });
+    const handle = this.d.runner.start({ runId, workItemId, kind: 'implement', prompt, cwd: ws.cwd, permissionMode: mode.mode, streamPath: this.d.streamPath(runId) });
+    this.handles.set(runId, handle);
+
+    const notes = [...ws.notes, ...(mode.note ? [mode.note] : [])];
+    const done = handle.done.then(async (r) => {
+      const finishedAt = this.now().toISOString();
+      if (r.startError) { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt, findings: r.startError, findingsCapturedAt: finishedAt }); return; }
+      store.updateRun(runId, {
+        ...outcomePatch({ ...(r.exitCode !== undefined ? { exitCode: r.exitCode } : {}), signalled: r.signalled, events: r.events }, finishedAt),
+        ...(r.effectiveCwd ? { checkoutPath: r.effectiveCwd } : {}),
+      });
+      if (store.getRun(runId)?.status !== 'complete') return;
+      await this.publishBuild(runId, { repo, cwd: ws.cwd, branch, base, number, title: ticket.title, message: r.finalMessage });
+    }).catch((e: unknown) => {
+      try { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt: this.now().toISOString(), findings: `Bookkeeping failed: ${(e as Error).message}` }); } catch { /* store gone */ }
+    }).finally(() => { this.handles.delete(runId); this.guard.release(workItemId, 'implement'); this.d.onChange?.(); });
+
+    return { ok: true, runId, workItemId, notes, done };
+  }
+
+  /**
+   * Pushes a finished build's branch and opens its DRAFT pull request. Safe to repeat: an empty branch opens
+   * nothing, a pull request that already exists for the branch is adopted, and a push of pushed work is a no-op.
+   */
+  private async publishBuild(runId: string, p: { repo: string; cwd: string; branch: string; base?: string; number: number; title: string; /** The agent's closing message, which may carry its description of the change. */ message?: string }): Promise<void> {
+    const { store, forge } = this.d;
+    const say = (findings: string): void => { store.updateRun(runId, { findings, findingsCapturedAt: this.now().toISOString() }); };
+    if (!this.d.workspace.publish) return say('This workspace cannot publish, so the branch stays local.');
+    const pub = await this.d.workspace.publish({ repo: p.repo, cwd: p.cwd, branch: p.branch });
+    if (!pub.ok) return say(pub.error);
+    if (pub.commits === 0) return say('The run finished without committing any changes, so no pull request was opened.');
+    const found = await forge.findPullRequestByBranch(p.repo, p.branch);
+    if (found.kind === 'found' && found.value.state === 'open') {
+      store.updateRun(runId, { prUrl: found.value.url, effectiveRepo: p.repo, effectiveBranch: p.branch, findings: '' });
+      return;
+    }
+    const body = renderPrBody({ number: p.number, title: p.title, ...(parseAgentPr(p.message) ? { agent: parseAgentPr(p.message)! } : {}), ...(pub.facts ? { facts: pub.facts } : {}) });
+    const opened = await forge.openPullRequest(p.repo, { head: p.branch, base: pub.base ?? p.base ?? 'main', title: p.title, body });
+    if (!opened.ok) return say(`Pushed ${p.branch}, but could not open the pull request: ${opened.error}`);
+    store.updateRun(runId, { prUrl: opened.ref.url, effectiveRepo: p.repo, effectiveBranch: p.branch, findings: '' });
+  }
+
+  /** For a build that finished and pushed but whose pull request did not open: tries the publish step again, without rebuilding. */
+  async retryPullRequest(workItemId: string): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
+    const { store, tickets } = this.d;
+    const item = store.getWorkItem(workItemId);
+    if (!item?.ticket || !isIssueItem(item)) return { ok: false, error: 'This work item has no issue to open a pull request for.' };
+    const run = [...store.runsForWorkItem(workItemId)].reverse().find((r) => r.kind === 'implement' && r.status === 'complete' && (r.effectiveBranch ?? r.branch) && r.checkoutPath);
+    if (!run) return { ok: false, error: 'There is no finished build to open a pull request from.' };
+    if (run.prUrl) return { ok: true, url: run.prUrl };
+    if (!tickets) return { ok: false, error: 'No ticket source is connected.' };
+    const m = /^(.+)#(\d+)$/.exec(item.ticket.key);
+    if (!m || !run.repo) return { ok: false, error: `Unrecognised ticket key ${item.ticket.key}.` };
+    if (!this.guard.tryAcquire(workItemId, 'implement')) return { ok: false, error: 'A build is running for this ticket.' };
+    try {
+      let ticket;
+      try { ticket = await tickets.getTicket(item.ticket.key); } catch (e) { return { ok: false, error: `Could not read ${item.ticket.key}: ${(e as Error).message}` }; }
+      if (!ticket) return { ok: false, error: `Issue ${item.ticket.key} was not found, or you do not have access to it.` };
+      await this.publishBuild(run.id, { repo: run.repo, cwd: run.checkoutPath!, branch: (run.effectiveBranch ?? run.branch)!, number: Number(m[2]), title: ticket.title });
+      const after = store.getRun(run.id);
+      return after?.prUrl ? { ok: true, url: after.prUrl } : { ok: false, error: after?.findings || 'The pull request did not open.' };
+    } finally { this.guard.release(workItemId, 'implement'); this.d.onChange?.(); }
   }
 
   /** Startup (A4): a run still marked running that this process does not own is settled from what it recorded. */

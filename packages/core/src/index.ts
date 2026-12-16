@@ -14,3 +14,6 @@ export * from './demo.js';
 export * from './review.js';
 export * from './run-service.js';
 export * from './settings.js';
+export * from './pr-description.js';
+export * from './replies.js';
+export * from './markdown-safe.js';

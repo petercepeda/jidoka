@@ -41,6 +41,16 @@ export interface Ticket {
 
 export type TicketField = 'priority' | 'assignee' | 'parent' | 'components' | 'labels' | 'estimate' | 'links';
 
+/** Enough to pick an issue from a list. */
+export interface IssueSummary {
+  number: number;
+  title: string;
+  url: string;
+  labels: string[];
+  author?: string;
+  updatedAt?: string;
+}
+
 export interface BacklogQuery {
   /** Provider-specific query text, used exactly as written. */
   raw?: string;

@@ -16,17 +16,28 @@ function browserDemo(): JidokaApi {
     loadSampleData: async () => inbox(),
     workItem: async (id) => {
       const row = inbox().find((r) => r.id === id);
-      return row ? { row, reviews: reviewDraftViews(d.drafts.filter((x) => x.workItemId === id)) } : undefined;
+      return row ? { row, reviews: reviewDraftViews(d.drafts.filter((x) => x.workItemId === id)), builds: [], replies: [] } : undefined;
     },
     sendReview: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
     discardDraft: async () => {},
     resetSampleData: async () => inbox(),
-    startReview: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
+    addLink: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
+    listCandidates: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
+    addItem: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
+    startBuild: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
+    retryPullRequest: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
+    reviewPullRequest: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
+    listThreads: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
+    addressThreads: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
+    sendReplies: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
+    stopRun: async () => false,
+    runActivity: async () => ({ steps: 0 }),
     getSettings: async () => ({ settings: demoSettings, problems: [] }),
     saveSettings: async (next) => { demoSettings = next; return { ok: true }; },
     pickFolder: async () => undefined,
     checkPath: async (p) => ({ exists: !!p, isGitRepo: !!p }),
     testTool: async (tool) => ({ ok: true, detail: `${tool} (demo mode)` }),
+    signIn: async () => ({ ok: false, detail: 'Demo mode: sign-in is only available in the app.' }),
     onChange: () => () => {},
   };
 }

@@ -1,9 +1,10 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_SETTINGS, RunService, SqliteStore, allowedModesFor, buildInbox, isSampleOnly, normalizeSettings, parsePullRequestRef, reviewDraftViews, seedDemo, sendReviewDraft, validateSettings, type ReviewDraftContent, type Settings, type Store } from '@jidoka/core';
-import { CliAgentRunner, GitHubForge, GitWorkspace, execCommand, spawnProcess } from '@jidoka/adapters';
-import { IPC, type WorkItemView } from '../shared/api';
+import { autoSendReplies, DEFAULT_SETTINGS, GRADE_LABELS, RunService, auditTicket, buildRubric, isIssueItem, latestActivity, parseIssueRef, parseStream, SqliteStore, allowedModesFor, buildInbox, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, type Settings, type Store } from '@jidoka/core';
+import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, execCommand, spawnProcess } from '@jidoka/adapters';
+import { IPC, type AddResult, type Candidate, type AuditView, type BuildView, type TicketView, type WorkItemView } from '../shared/api';
 
 // One process owns the store and background work (A6).
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -31,7 +32,7 @@ function writeSettings(s: Settings) {
   fs.renameSync(tmp, settingsPath());
 }
 
-interface Ctx { settings: Settings; forge: GitHubForge; service: RunService }
+interface Ctx { settings: Settings; forge: GitHubForge; tickets: GitHubIssues; service: RunService }
 let ctx: Ctx | undefined;
 let dirty = true;
 const isWin = process.platform === 'win32';
@@ -41,26 +42,119 @@ function getCtx(): Ctx {
   if (ctx && (!dirty || ctx.service.busy())) return ctx;
   const { settings } = loadSettings();
   const userData = app.getPath('userData');
-  const forge = new GitHubForge(execCommand(settings.ghPath ?? 'gh', 30_000, { shell: isWin }));
+  // gh is a real program on Windows, so it needs no shell; only a .cmd or .bat shim does.
+  const gh = execCommand(settings.ghPath ?? 'gh', 30_000, { shell: isWin && /\.(cmd|bat)$/i.test(settings.ghPath ?? '') });
+  const forge = new GitHubForge(gh);
+  const tickets = new GitHubIssues(gh);
   const service = new RunService({
     store: getStore(),
     runner: new CliAgentRunner(settings.claudePath ?? 'claude', spawnProcess, { append: (p, t) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.appendFileSync(p, t); } }),
     workspace: new GitWorkspace({ repoDirs: settings.repos, workRoot: settings.workRoot ?? path.join(userData, 'work'), git: execCommand('git', 120_000), appendFile: (p, t) => fs.promises.appendFile(p, t) }),
     forge,
+    tickets,
     allowedModes: allowedModesFor(settings.maxPermission),
     streamPath: (id) => path.join(userData, 'runs', `${id}.jsonl`),
+    // Replies to the threads the person chose are posted as soon as the run files them.
+    onReplyDraft: (draftId) => autoSendReplies({ store: getStore(), forge, ...(settings.disclosure ? { disclosure: settings.disclosure } : {}) }, draftId),
     ...(settings.disclosure ? { disclosure: settings.disclosure } : {}),
     onChange: () => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.changed); },
   });
   service.settleOrphans((p) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : undefined)); // A4
-  ctx = { settings, forge, service };
+  ctx = { settings, forge, tickets, service };
   dirty = false;
   return ctx;
 }
 
-function workItem(id: string): WorkItemView | undefined {
+const RUBRIC = buildRubric().checks;
+const ticketCache = new Map<string, { at: number; view: TicketView }>();
+
+/** Reads the ticket live (briefly cached) and scores it. A failed read says so; it never looks like an empty ticket. */
+async function ticketView(key: string, fresh = false): Promise<TicketView> {
+  const hit = ticketCache.get(key);
+  if (!fresh && hit && Date.now() - hit.at < 60_000) return hit.view;
+  let view: TicketView;
+  try {
+    const t = await getCtx().tickets.getTicket(key);
+    if (!t) view = { key, title: key, description: '', labels: [], error: 'This issue was not found, or you no longer have access to it.' };
+    else {
+      const a = auditTicket(t, RUBRIC);
+      const audit: AuditView = {
+        readiness: { ...(a.readiness.score !== undefined ? { score: a.readiness.score } : {}), ...(a.readiness.grade ? { grade: a.readiness.grade, label: GRADE_LABELS.readiness[a.readiness.grade] } : {}) },
+        hygiene: { ...(a.hygiene.score !== undefined ? { score: a.hygiene.score } : {}), ...(a.hygiene.grade ? { grade: a.hygiene.grade, label: GRADE_LABELS.hygiene[a.hygiene.grade] } : {}) },
+        asks: a.results.filter((r) => r.dimension === 'readiness' && r.status === 'fail').map((r) => ({ title: r.title, asks: r.asks, ...(r.detail ? { detail: r.detail } : {}) })),
+      };
+      view = { key, title: t.title, description: t.description, labels: t.labels, audit, ...(t.url ? { url: t.url } : {}) };
+    }
+  } catch (e) {
+    view = { key, title: key, description: '', labels: [], error: `Could not read the issue: ${(e as Error).message}` };
+    return view; // not cached: the next look should try again
+  }
+  ticketCache.set(key, { at: Date.now(), view });
+  return view;
+}
+
+async function workItem(id: string): Promise<WorkItemView | undefined> {
   const row = inbox().find((r) => r.id === id);
-  return row ? { row, reviews: reviewDraftViews(getStore().draftsForWorkItem(id)) } : undefined;
+  if (!row) return undefined;
+  const st = getStore();
+  const item = st.getWorkItem(id);
+  const builds: BuildView[] = st.runsForWorkItem(id).filter((r) => r.kind === 'implement').reverse().map((r) => ({
+    runId: r.id, status: r.status, startedAt: r.startedAt,
+    ...(r.effectiveBranch ?? r.branch ? { branch: (r.effectiveBranch ?? r.branch)! } : {}),
+    ...(r.prUrl ? { prUrl: r.prUrl } : {}),
+    ...(r.findings ? { note: r.findings } : {}),
+  }));
+  const live = st.runsForWorkItem(id).filter((r) => r.status === 'running').pop();
+  const ticket = item?.ticket && isIssueItem(item) ? await ticketView(item.ticket.key) : undefined;
+  const pr = getCtx().service.prRef(id);
+  const lastAddress = st.runsForWorkItem(id).filter((r) => r.kind === 'address_comments').pop();
+  const addressNote = lastAddress && lastAddress.status !== 'running' && lastAddress.status !== 'stopped'
+    ? (lastAddress.status === 'complete' ? lastAddress.findings?.trim() : `The run ${lastAddress.status}${lastAddress.findings?.trim() ? `: ${lastAddress.findings.trim()}` : '.'}`) || undefined
+    : undefined;
+  return { row, reviews: reviewDraftViews(st.draftsForWorkItem(id)), replies: replyDraftViews(st.draftsForWorkItem(id)), builds, ...(pr ? { prUrl: pr.url } : {}), ...(addressNote ? { addressNote } : {}), ...(live ? { active: { runId: live.id, kind: live.kind, startedAt: live.startedAt } } : {}), ...(ticket ? { ticket } : {}) };
+}
+
+/**
+ * Opens a real terminal running the program's own sign-in. The sign-in is interactive and needs a real
+ * terminal (a keyboard, a way to open the browser), and this way the app never sees a credential.
+ */
+function openSignInTerminal(name: string): { ok: boolean; detail: string } {
+  if (!isWin) return { ok: false, detail: `Open a terminal and run: ${name} auth login` };
+  try {
+    const line = /\s/.test(name) ? `""${name}" auth login"` : `${name} auth login`;
+    const child = spawn('cmd.exe', ['/d', '/c', 'start', '"Sign in to Claude"', 'cmd.exe', '/k', line], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true });
+    child.on('error', () => {});
+    child.unref();
+    return { ok: true, detail: 'A terminal window opened.' };
+  } catch (e) { return { ok: false, detail: `Could not open a terminal: ${(e as Error).message}` }; }
+}
+
+/** Proves the agent program starts AND can sign in. A version check passes even when signed out, so ask for one tiny answer. */
+async function testClaude(name: string): Promise<{ ok: boolean; detail: string }> {
+  const lines = (t: string) => t.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const v = await execCommand(name, 15_000, { shell: isWin })(['--version']);
+  if (v.code !== 0) return { ok: false, detail: lines(v.stdout || v.stderr)[0] ?? `Could not run "${name}". Is it installed and on your PATH?` };
+  const r = await execCommand(name, 90_000, { shell: isWin })(['-p', 'Reply with the single word OK.', '--output-format', 'json', '--max-turns', '1'], { input: '' });
+  let parsed: { is_error?: boolean; result?: string } | undefined;
+  try { parsed = JSON.parse(r.stdout.trim().split(/\r?\n/).pop() ?? '') as typeof parsed; } catch { /* not JSON */ }
+  if (parsed && parsed.is_error !== true) return { ok: true, detail: `${lines(v.stdout)[0] ?? name} · signed in and answering` };
+  const why = parsed?.result ?? lines(r.stderr || r.stdout)[0] ?? 'no answer';
+  return { ok: false, detail: /authenticat|401|oauth|login|sign.?in/i.test(why) ? `Starts, but is not signed in (${why.slice(0, 120)}).` : `Starts, but did not answer: ${why.slice(0, 160)}` };
+}
+
+/** One place turns an issue address into a work item and a pull request address into a review. */
+async function addByText(text: string): Promise<AddResult> {
+  const issue = parseIssueRef(text);
+  if (issue) {
+    const r = await getCtx().service.importIssue(issue);
+    if (!r.ok) return { ok: false, error: r.error };
+    for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.changed);
+    return { ok: true, kind: 'issue', workItemId: r.workItemId, notes: r.existed ? ['That issue was already in your inbox.'] : [] };
+  }
+  const ref = parsePullRequestRef(text);
+  if (!ref) return { ok: false, error: 'Paste a GitHub issue URL, a pull request URL, or owner/repo#number for a pull request.' };
+  const r = await getCtx().service.startReview(ref);
+  return r.ok ? { ok: true, kind: 'review', workItemId: r.workItemId, notes: r.notes } : { ok: false, error: r.error };
 }
 
 function createWindow() {
@@ -79,13 +173,74 @@ app.whenReady().then(() => {
   ipcMain.handle(IPC.inbox, () => inbox());
   ipcMain.handle(IPC.sample, () => { seedDemo(getStore()); return inbox(); });
   ipcMain.handle(IPC.workItem, (_e, id: string) => workItem(id));
-  ipcMain.handle(IPC.sendReview, (_e, draftId: string, content: ReviewDraftContent) => sendReviewDraft({ store: getStore(), forge: getCtx().forge, ...(getCtx().settings.disclosure ? { disclosure: getCtx().settings.disclosure } : {}) }, draftId, content));
+  ipcMain.handle(IPC.sendReview, (_e, draftId: string, content: ReviewDraftContent, replace?: boolean) => sendReviewDraft({ store: getStore(), forge: getCtx().forge, ...(getCtx().settings.disclosure ? { disclosure: getCtx().settings.disclosure } : {}) }, draftId, content, replace ? { replace: true } : {}));
   ipcMain.handle(IPC.discard, (_e, draftId: string) => getStore().setDraftStatus(draftId, 'discarded'));
-  ipcMain.handle(IPC.startReview, async (_e, text: string) => {
-    const ref = parsePullRequestRef(String(text));
-    if (!ref) return { ok: false, error: 'Enter a GitHub pull request URL or owner/repo#number.' };
-    const r = await getCtx().service.startReview(ref);
+  ipcMain.handle(IPC.addLink, (_e, text: string) => addByText(String(text)));
+  ipcMain.handle(IPC.addItem, (_e, repo: string, kind: 'issue' | 'pr', number: number) => {
+    // Built from a configured repository, never from free text, so the address can only point at one of them.
+    if (!Object.hasOwn(getCtx().settings.repos, String(repo)) || !Number.isInteger(number) || number < 1) return { ok: false, error: 'Choose one of your configured repositories and an issue or pull request number.' } satisfies AddResult;
+    return addByText(`https://github.com/${repo}/${kind === 'issue' ? 'issues' : 'pull'}/${number}`);
+  });
+  ipcMain.handle(IPC.listCandidates, async (_e, repo: string, kind: 'issue' | 'pr') => {
+    const c = getCtx();
+    if (!Object.hasOwn(c.settings.repos, String(repo))) return { ok: false, error: `${repo} is not one of your repositories. Add it in Settings.` };
+    const st = getStore();
+    const tracked = (n: number) => st.findWorkItemByTicket('github', `${repo}#${n}`)?.id;
+    try {
+      if (kind === 'issue') {
+        const list = await c.tickets.listOpenIssues(repo);
+        return { ok: true, items: list.map((i): Candidate => ({ kind: 'issue', ...i, ...(tracked(i.number) ? { workItemId: tracked(i.number)! } : {}) })) };
+      }
+      const list = await c.forge.listOpenPullRequests(repo);
+      if (list.kind === 'absent') return { ok: false, error: `${repo} was not found on GitHub, or you do not have access to it.` };
+      if (list.kind === 'unavailable') return { ok: false, error: `Could not reach GitHub${list.error ? `: ${list.error}` : ''}.` };
+      return { ok: true, items: list.value.map((p): Candidate => ({ kind: 'pr', number: p.number, title: p.title, url: p.url, labels: [], draft: p.draft, ...(p.author ? { author: p.author } : {}), ...(p.updatedAt ? { updatedAt: p.updatedAt } : {}), ...(tracked(p.number) ? { workItemId: tracked(p.number)! } : {}) })) };
+    } catch (e) { return { ok: false, error: `Could not list ${kind === 'issue' ? 'issues' : 'pull requests'}: ${(e as Error).message}` }; }
+  });
+  ipcMain.handle(IPC.startBuild, async (_e, workItemId: string) => {
+    const r = await getCtx().service.startBuild(String(workItemId));
     return r.ok ? { ok: true, notes: r.notes } : { ok: false, error: r.error };
+  });
+  ipcMain.handle(IPC.retryPr, async (_e, workItemId: string) => {
+    const r = await getCtx().service.retryPullRequest(String(workItemId));
+    return r.ok ? { ok: true, notes: [] } : { ok: false, error: r.error };
+  });
+  ipcMain.handle(IPC.reviewPr, async (_e, workItemId: string, prUrl: string) => {
+    const ref = parsePullRequestRef(String(prUrl));
+    if (!ref) return { ok: false, error: 'That is not a pull request address.' };
+    const r = await getCtx().service.startReview(ref, { workItemId: String(workItemId) });
+    return r.ok ? { ok: true, notes: r.notes } : { ok: false, error: r.error };
+  });
+  ipcMain.handle(IPC.listThreads, async (_e, workItemId: string) => {
+    const c = getCtx();
+    const ref = c.service.prRef(String(workItemId));
+    if (!ref) return { ok: false, error: 'This work item has no pull request.' };
+    const r = await c.forge.unresolvedThreads(ref);
+    if (r.kind === 'absent') return { ok: false, error: 'The pull request was not found, or you do not have access to it.' };
+    if (r.kind === 'unavailable') return { ok: false, error: `Could not reach GitHub${r.error ? `: ${r.error}` : ''}.` };
+    const replied = repliedThreads(r.value, getStore().draftsForWorkItem(String(workItemId)));
+    return { ok: true, threads: r.value.map((t) => (replied.has(t.id) ? { ...t, replied: replied.get(t.id)! } : t)) };
+  });
+  ipcMain.handle(IPC.addressThreads, async (_e, workItemId: string, threadIds: string[]) => {
+    const r = await getCtx().service.startAddressComments(String(workItemId), Array.isArray(threadIds) ? threadIds.map(String) : []);
+    return r.ok ? { ok: true, notes: r.notes } : { ok: false, error: r.error };
+  });
+  ipcMain.handle(IPC.sendReplies, (_e, draftId: string, content: ReplyDraftContent) => sendReplyDraft({ store: getStore(), forge: getCtx().forge, ...(getCtx().settings.disclosure ? { disclosure: getCtx().settings.disclosure } : {}) }, String(draftId), content));
+  ipcMain.handle(IPC.stopRun, (_e, runId: string) => ctx?.service.stop(String(runId)) ?? false);
+  ipcMain.handle(IPC.runActivity, (_e, runId: string) => {
+    // Only the tail of the stream: a long run's file is large, and the last events are all that is shown.
+    try {
+      const file = path.join(app.getPath('userData'), 'runs', `${String(runId).replace(/[^\w-]/g, '')}.jsonl`);
+      const size = fs.statSync(file).size;
+      const len = Math.min(size, 256 * 1024);
+      const fd = fs.openSync(file, 'r');
+      try {
+        const buf = Buffer.alloc(len);
+        fs.readSync(fd, buf, 0, len, size - len);
+        const text = buf.toString('utf8');
+        return latestActivity(parseStream(len < size ? text.slice(text.indexOf('\n') + 1) : text));
+      } finally { fs.closeSync(fd); }
+    } catch { return { steps: 0 }; }
   });
   ipcMain.handle(IPC.getSettings, () => loadSettings());
   ipcMain.handle(IPC.saveSettings, (_e, next: Settings) => {
@@ -105,10 +260,16 @@ app.whenReady().then(() => {
   });
   ipcMain.handle(IPC.checkPath, (_e, p: string) => ({ exists: !!p && fs.existsSync(p), isGitRepo: !!p && fs.existsSync(path.join(p, '.git')) }));
   ipcMain.handle(IPC.testTool, async (_e, tool: 'claude' | 'gh', bin: string) => {
-    const r = await execCommand(bin.trim() || tool, 15_000, { shell: isWin })(tool === 'gh' ? ['auth', 'status'] : ['--version']);
-    const detail = (r.stdout || r.stderr).split(/\r?\n/).map((l) => l.trim()).filter(Boolean).slice(0, 2).join(' · ');
-    return r.code === 0 ? { ok: true, detail } : { ok: false, detail: detail || `Could not run "${bin.trim() || tool}". Is it installed and on your PATH?` };
+    const name = bin.trim() || (tool === 'claude' ? getCtx().settings.claudePath : getCtx().settings.ghPath) || tool;
+    const lines = (t: string) => t.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    if (tool === 'gh') {
+      const r = await execCommand(name, 15_000, { shell: isWin })(['auth', 'status']);
+      const detail = lines(r.stdout || r.stderr).slice(0, 2).join(' · ');
+      return r.code === 0 ? { ok: true, detail } : { ok: false, detail: detail || `Could not run "${name}". Is it installed and on your PATH?` };
+    }
+    return testClaude(name);
   });
+  ipcMain.handle(IPC.signIn, (_e, bin: string) => openSignInTerminal(String(bin ?? '').trim() || getCtx().settings.claudePath || 'claude'));
   ipcMain.handle(IPC.reset, () => {
     if (!isSampleOnly(getStore())) throw new Error('Refusing to reset: this store holds real work, not just sample data.');
     store?.close(); store = undefined; ctx = undefined; dirty = true; // the service holds the old store

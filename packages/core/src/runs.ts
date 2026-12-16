@@ -215,3 +215,43 @@ export function extractQuestions(finalMessage: string): { questions: Question[];
   }
   return { questions, stripped };
 }
+
+export interface Activity {
+  /** One plain line on what the run did last. Absent until it has done something readable. */
+  line?: string;
+  /** Tool calls so far, so a person can tell a busy run from a stuck one. */
+  steps: number;
+}
+
+const clip = (t: string, n = 120) => { const one = t.replace(/\s+/g, ' ').trim(); return one.length > n ? `${one.slice(0, n - 1)}…` : one; };
+const str = (v: unknown) => (typeof v === 'string' ? v : undefined);
+
+function describeTool(name: string, input: unknown): string {
+  const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+  const file = str(i.file_path) ?? str(i.path) ?? str(i.notebook_path);
+  switch (name) {
+    case 'Read': return file ? `Reading ${file}` : 'Reading a file';
+    case 'Edit': case 'MultiEdit': case 'NotebookEdit': return file ? `Editing ${file}` : 'Editing a file';
+    case 'Write': return file ? `Writing ${file}` : 'Writing a file';
+    case 'Bash': return str(i.command) ? `Running: ${clip(str(i.command)!, 90)}` : 'Running a command';
+    case 'Grep': case 'Glob': return str(i.pattern) ? `Searching for ${clip(str(i.pattern)!, 60)}` : 'Searching the code';
+    case 'TodoWrite': return 'Updating its plan';
+    default: return `Using ${name}`;
+  }
+}
+
+/** What a run is doing, read from its own event stream (A1). */
+export function latestActivity(events: StreamEvent[]): Activity {
+  let steps = 0;
+  let line: string | undefined;
+  for (const e of events) {
+    if (e.type !== 'assistant') continue;
+    const content = (e.raw.message as { content?: unknown } | undefined)?.content;
+    if (!Array.isArray(content)) continue;
+    for (const c of content as Record<string, unknown>[]) {
+      if (c?.type === 'tool_use') { steps++; line = describeTool(String(c.name), c.input); }
+      else if (c?.type === 'text' && typeof c.text === 'string' && c.text.trim()) line = clip(c.text);
+    }
+  }
+  return line ? { line, steps } : { steps };
+}

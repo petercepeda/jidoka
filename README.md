@@ -16,9 +16,11 @@ See `docs/design-essence.md` for the principles and `docs/architecture.md` for h
 
 ## Develop
 
-    npm install
-    npm run typecheck
-    npm test
+```
+npm install
+npm run typecheck
+npm test
+```
 
 Requires Node 22.5 or newer (uses the built-in `node:sqlite`).
 

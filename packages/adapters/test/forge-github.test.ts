@@ -84,3 +84,65 @@ test('createPendingReview refuses to report success unless the review is actuall
   const s = script((_a, input) => (input!.includes('mutation') ? graph({ addPullRequestReview: { pullRequestReview: { id: 'R', state: 'COMMENTED' } } }) : graph({ repository: { pullRequest: { id: 'P', reviews: { nodes: [] } } } })));
   assert.equal((await new GitHubForge(s.exec).createPendingReview(ref, 's', [])).ok, false);
 });
+
+test('opening a pull request is always a draft, sends the body on stdin, and reads the new address', async () => {
+  const calls: { args: string[]; input?: string }[] = [];
+  const forge = new GitHubForge(async (args, opts) => { calls.push({ args, ...(opts?.input !== undefined ? { input: opts.input } : {}) }); return { code: 0, stdout: 'https://github.com/acme/widgets/pull/12\n', stderr: '' }; });
+  const r = await forge.openPullRequest('acme/widgets', { head: 'jidoka/7-x', base: 'main', title: 'T', body: 'Closes #7' });
+  assert.deepEqual(r, { ok: true, ref: { repo: 'acme/widgets', number: 12, url: 'https://github.com/acme/widgets/pull/12' } });
+  assert.ok(calls[0]!.args.includes('--draft'));
+  assert.equal(calls[0]!.input, 'Closes #7');
+  const failed = await new GitHubForge(async () => ({ code: 1, stdout: '', stderr: 'a pull request already exists' })).openPullRequest('a/b', { head: 'h', base: 'b', title: 't', body: '' });
+  assert.ok(!failed.ok && /already exists/.test(failed.error));
+});
+
+test('listing open pull requests gives pickable summaries; unreachable is not an empty list', async () => {
+  const raw = [{ number: 5, title: 'Fix', url: 'u', author: { login: 'pete' }, isDraft: true, updatedAt: '2026-12-02T00:00:00Z' }, { number: 4, title: 'Old', url: 'v', author: null, isDraft: false }];
+  const ok = await new GitHubForge(async () => ({ code: 0, stdout: JSON.stringify(raw), stderr: '' })).listOpenPullRequests('acme/widgets');
+  assert.deepEqual(ok, { kind: 'found', value: [{ number: 5, title: 'Fix', url: 'u', draft: true, author: 'pete', updatedAt: '2026-12-02T00:00:00Z' }, { number: 4, title: 'Old', url: 'v', draft: false }] });
+  const down = await new GitHubForge(async () => ({ code: 1, stdout: '', stderr: 'network unreachable' })).listOpenPullRequests('acme/widgets');
+  assert.equal(down.kind, 'unavailable');
+});
+test('createPendingReview replaces the existing pending review only when told to, deleting it before creating the new one', async () => {
+  const s = script((_a, input) => {
+    if (input!.includes('deletePullRequestReview')) return graph({ deletePullRequestReview: { pullRequestReview: { id: 'old' } } });
+    if (input!.includes('addPullRequestReview')) return graph({ addPullRequestReview: { pullRequestReview: { id: 'R', state: 'PENDING' } } });
+    return graph({ repository: { pullRequest: { id: 'PR1', reviews: { nodes: [{ id: 'old' }] } } } });
+  });
+  assert.deepEqual(await new GitHubForge(s.exec).createPendingReview(ref, 's', [], { replace: true }), { ok: true });
+  const order = s.calls.map((c) => (c.input!.includes('deletePullRequestReview') ? 'delete' : c.input!.includes('addPullRequestReview') ? 'add' : 'look'));
+  assert.deepEqual(order, ['look', 'delete', 'add']);
+  assert.doesNotMatch(s.calls.map((c) => c.input ?? '').join(), /submitPullRequestReview/);
+});
+test('createPendingReview changes nothing when the old pending review cannot be removed', async () => {
+  const s = script((_a, input) => (input!.includes('deletePullRequestReview') ? ok({ errors: [{ message: 'forbidden' }] }) : graph({ repository: { pullRequest: { id: 'PR1', reviews: { nodes: [{ id: 'old' }] } } } })));
+  const r = await new GitHubForge(s.exec).createPendingReview(ref, 's', [], { replace: true });
+  assert.ok(!r.ok && /nothing was changed/.test(r.error));
+  assert.equal(s.calls.length, 2, 'no review was created');
+});
+const threadNode = (o: Record<string, unknown>) => ({ id: 'T1', isResolved: false, isOutdated: false, path: 'a.ts', line: 3, comments: { nodes: [{ author: { login: 'sam' }, body: 'Why not X?', createdAt: '2026-01-01T00:00:00Z', state: 'SUBMITTED' }] }, ...o });
+test('unresolvedThreads keeps open conversations with their words, and drops resolved ones and the person\'s own unsent replies', async () => {
+  const s = script(() => graph({ repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [
+    threadNode({}),
+    threadNode({ id: 'T2', isResolved: true }),
+    threadNode({ id: 'T3', isOutdated: true, comments: { nodes: [{ author: { login: 'sam' }, body: 'old', createdAt: 'x', state: 'SUBMITTED' }, { author: { login: 'me' }, body: 'draft reply', createdAt: 'y', state: 'PENDING' }] } }),
+    threadNode({ id: 'T4', comments: { nodes: [{ author: { login: 'me' }, body: 'only mine', createdAt: 'y', state: 'PENDING' }] } }),
+  ] } } } }));
+  const r = await new GitHubForge(s.exec).unresolvedThreads(ref);
+  assert.ok(r.kind === 'found');
+  assert.deepEqual(r.value.map((t) => t.id), ['T1', 'T3']);
+  assert.equal(r.value[0]!.comments[0]!.body, 'Why not X?');
+  assert.equal(r.value[1]!.outdated, true);
+  assert.deepEqual(r.value[1]!.comments.map((c) => c.body), ['old']);
+});
+test('unresolvedThreads is unavailable, never a short list, when a page fails', async () => {
+  assert.equal((await new GitHubForge(script(() => fail('boom')).exec).unresolvedThreads(ref)).kind, 'unavailable');
+});
+test('a thread reply is posted now, with no pending review attached, and must come back SUBMITTED', async () => {
+  const good = script(() => graph({ addPullRequestReviewThreadReply: { comment: { id: 'C', state: 'SUBMITTED' } } }));
+  assert.deepEqual(await new GitHubForge(good.exec).replyToThread('T1', 'ok'), { ok: true });
+  assert.deepEqual(JSON.parse(good.calls[0]!.input!).variables.input, { pullRequestReviewThreadId: 'T1', body: 'ok' });
+  const pending = script(() => graph({ addPullRequestReviewThreadReply: { comment: { id: 'C', state: 'PENDING' } } }));
+  assert.equal((await new GitHubForge(pending.exec).replyToThread('T1', 'ok')).ok, false, 'an unexpected state is reported, not assumed');
+  assert.equal((await new GitHubForge(script(() => ok({ errors: [{ message: 'nope' }] })).exec).replyToThread('T1', 'ok')).ok, false);
+});

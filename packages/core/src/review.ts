@@ -2,7 +2,8 @@ import type { Forge, PullRequestRef } from './forge.js';
 import type { Draft } from './model.js';
 import type { Store } from './store.js';
 import type { Level, RiskGrade } from './risk/grade.js';
-import { DEFAULT_DISCLOSURE, LABELS, LABEL_CAPS, type Label } from './prompts/shared.js';
+import { safeMarkdown } from './markdown-safe.js';
+import { DEFAULT_DISCLOSURE, LABELS, LABEL_CAPS, LABEL_EMOJI, type Label } from './prompts/shared.js';
 
 export interface ReviewComment {
   path: string;
@@ -76,7 +77,7 @@ export function parseReviewDraft(finalMessage: string, extra: { prRef?: PullRequ
   if (!m) return { content, problems: ['The run did not return a review block, so there are no draft comments.'] };
   let parsed: any;
   try { parsed = JSON.parse(m[1]!); } catch { return { content, problems: ['The review block was not valid JSON, so there are no draft comments.'] }; }
-  content.summary = typeof parsed?.summary === 'string' ? parsed.summary.trim() : '';
+  content.summary = typeof parsed?.summary === 'string' ? safeMarkdown(parsed.summary.trim()) : '';
   const overview = readOverview(parsed?.overview);
   if (overview) content.overview = overview;
   else problems.push('The run did not return a usable overview, so the app shows its free-text notes instead.');
@@ -89,7 +90,7 @@ export function parseReviewDraft(finalMessage: string, extra: { prRef?: PullRequ
     const where = `${c.path}:${c.line}`;
     if (!label) problems.push(`The comment on ${where} has no label, so its tone is unset.`);
     else if (explanationSentences(c.body) > LABEL_CAPS[label]) problems.push(`The ${label} on ${where} runs longer than ${LABEL_CAPS[label]} sentence${LABEL_CAPS[label] === 1 ? '' : 's'}.`);
-    content.comments.push({ path: c.path.trim(), line: c.line, label, body: c.body.trim(), included: true });
+    content.comments.push({ path: c.path.trim(), line: c.line, label, body: safeMarkdown(c.body.trim()), included: true });
   }
   return { content, problems };
 }
@@ -116,17 +117,45 @@ export function deserializeReview(body: string): ReviewDraftContent | undefined 
   } catch { return undefined; }
 }
 
+/** The line older drafts stored in their summary; stripped so it never doubles the current byline. */
+const LEGACY_DISCLOSURE = '_Drafted by an AI agent on behalf of the reviewer._';
+
 /** The disclosure is one fixed literal, appended once, however the summary was edited (D1). */
 export function withDisclosure(summary: string, line = DEFAULT_DISCLOSURE): string {
-  const stripped = summary.split(line).join('').trim();
+  const stripped = [line, LEGACY_DISCLOSURE].reduce((t, l) => t.split(l).join(''), summary).trim();
   return stripped ? `${stripped}\n\n${line}` : line;
 }
 
-/** Exactly what would go to the host: the summary with its disclosure, and only the included comments. No briefing (D5). */
+/** "1 ⚠️ Issue, 2 💡 Suggestions": counted from the comments that will be sent, so edits and exclusions stay true. */
+export function countsLine(comments: { label: Label | null; included: boolean; body: string }[]): string {
+  const n = new Map<Label, number>();
+  for (const c of comments) if (c.included && c.body.trim() && c.label) n.set(c.label, (n.get(c.label) ?? 0) + 1);
+  return LABELS.filter((l) => n.get(l)).map((l) => { const k = n.get(l)!; return `${k} ${LABEL_EMOJI[l]} ${l}${k === 1 ? '' : 's'}`; }).join(', ');
+}
+
+/** One line of risk, from the counted grade. It says where to look; it does not approve or block. */
+export function riskLine(r: RiskSnapshot | undefined): string {
+  if (!r) return '';
+  const f = r.facts;
+  const counts = f ? ` · ${f.filesChanged} file${f.filesChanged === 1 ? '' : 's'}, ${f.linesChanged} line${f.linesChanged === 1 ? '' : 's'}, ${f.testFilesChanged} test file${f.testFilesChanged === 1 ? '' : 's'}` : '';
+  const why = r.reasons.length ? `\n${r.reasons.map((x) => `- ${x}`).join('\n')}` : '';
+  return `**Merge risk: ${r.grade}** (likelihood ${r.likelihood}, impact ${r.impact})${counts}${why}`;
+}
+
+/** The posted comment opens with its label's emoji; the stored text stays plain. */
+export function emojiComment(body: string): string {
+  const b = body.trim();
+  const l = commentLabel(b);
+  return l && !b.startsWith(LABEL_EMOJI[l]) ? `${LABEL_EMOJI[l]} ${b}` : b;
+}
+
+/** Exactly what would go to the host: assessment, counts, risk and the byline, and only the included comments. No briefing (D5). */
 export function toPendingReview(c: ReviewDraftContent, disclosure = DEFAULT_DISCLOSURE) {
+  const counts = countsLine(c.comments);
+  const parts = [safeMarkdown(c.summary.split(disclosure).join('').split(LEGACY_DISCLOSURE).join('').trim()), counts, riskLine(c.risk)].filter(Boolean);
   return {
-    summary: withDisclosure(c.summary, disclosure),
-    comments: c.comments.filter((x) => x.included && x.body.trim()).map((x) => ({ path: x.path, line: x.line, body: x.body.trim() })),
+    summary: withDisclosure(parts.join('\n\n'), disclosure),
+    comments: c.comments.filter((x) => x.included && x.body.trim()).map((x) => ({ path: x.path, line: x.line, body: emojiComment(safeMarkdown(x.body.trim())) })),
   };
 }
 
@@ -136,7 +165,7 @@ export type SendReviewResult = { ok: true } | { ok: false; error: string; existi
  * Creates the pending review on the host. It never submits (D2). The person's edits are saved first so a
  * failed send loses nothing, and the draft only moves on once the host confirms a pending review exists.
  */
-export async function sendReviewDraft(deps: { store: Store; forge: Pick<Forge, 'createPendingReview'>; disclosure?: string }, draftId: string, edited?: ReviewDraftContent): Promise<SendReviewResult> {
+export async function sendReviewDraft(deps: { store: Store; forge: Pick<Forge, 'createPendingReview'>; disclosure?: string }, draftId: string, edited?: ReviewDraftContent, opts: { replace?: boolean } = {}): Promise<SendReviewResult> {
   const draft = deps.store.getDraft(draftId);
   if (!draft || draft.kind !== 'review') return { ok: false, error: 'That review draft no longer exists.' };
   if (draft.status !== 'draft') return { ok: false, error: draft.status === 'pending_on_host' ? 'A pending review was already created from this draft.' : 'This draft is no longer open.' };
@@ -146,8 +175,10 @@ export async function sendReviewDraft(deps: { store: Store; forge: Pick<Forge, '
   if (!content.prRef) return { ok: false, error: 'No pull request is linked to this draft.' };
   const out = toPendingReview(content, deps.disclosure);
   if (out.comments.length === 0 && !content.summary.trim()) return { ok: false, error: 'There is nothing to send: no summary and no included comments.' };
-  const r = await deps.forge.createPendingReview(content.prRef, out.summary, out.comments);
+  const r = await deps.forge.createPendingReview(content.prRef, out.summary, out.comments, opts);
   if (!r.ok) return r;
+  // The review that was replaced on the host is gone, so its draft is no longer "pending there".
+  if (opts.replace) for (const d of deps.store.draftsForWorkItem(draft.workItemId)) if (d.id !== draftId && d.kind === 'review' && d.status === 'pending_on_host') deps.store.setDraftStatus(d.id, 'discarded');
   deps.store.setDraftStatus(draftId, 'pending_on_host');
   return { ok: true };
 }

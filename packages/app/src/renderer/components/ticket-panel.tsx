@@ -1,0 +1,122 @@
+import { useState } from 'react';
+import { ExternalLink, GitPullRequest, Hammer, Square } from 'lucide-react';
+import { api } from '@/lib/api';
+import { ago } from '@/lib/utils';
+import type { WorkItemView } from '../../shared/api';
+import { Badge } from './ui/badge';
+import { Button } from './ui/button';
+import { SignIn } from './sign-in';
+import { Activity } from './active-run';
+import { Card, CardBody, CardHeader, CardTitle } from './ui/card';
+
+const GRADE_TONE = { ready: 'ok', needs_pass: 'primary', not_ready: 'bad' } as const;
+
+function Link({ href, children }: { href: string; children: React.ReactNode }) {
+  return <a href={href} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">{children}<ExternalLink className="size-3" /></a>;
+}
+
+export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string }>();
+  /** The build whose "not signed in" failure has since been fixed, so the card stops saying so. */
+  const [signedInFor, setSignedInFor] = useState<string>();
+  const t = view.ticket;
+  const latest = view.builds[0];
+  const buildRunning = view.builds.some((b) => b.status === 'running');
+  const active = view.active;
+  const opened = view.builds.find((b) => b.prUrl);
+
+  const act = async (fn: () => Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>) => {
+    setBusy(true); setMsg(undefined);
+    try {
+      const r = await fn();
+      setMsg(r.ok ? (r.notes.length ? { ok: true, text: r.notes.join(' ') } : undefined) : { ok: false, text: r.error });
+      refresh();
+    } finally { setBusy(false); }
+  };
+
+  if (!t && view.builds.length === 0) return null;
+  const a = t?.audit;
+  return (
+    <>
+      {t && (
+        <Card>
+          <CardHeader>
+            <CardTitle>Ticket</CardTitle>
+            {t.url && <span className="ml-auto text-xs"><Link href={t.url}>Open on GitHub</Link></span>}
+          </CardHeader>
+          <CardBody className="flex flex-col gap-3">
+            {t.error ? <p role="alert" className="text-sm text-bad">{t.error}</p> : (
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  {a?.readiness.grade && a.readiness.score !== undefined
+                    ? <Badge tone={GRADE_TONE[a.readiness.grade]}>{a.readiness.label} · {Math.round(a.readiness.score)}</Badge>
+                    : <Badge>Not enough to score</Badge>}
+                  {a?.hygiene.score !== undefined && <span className="text-xs text-muted-foreground">Tidiness {Math.round(a.hygiene.score)}</span>}
+                  {t.labels.map((l) => <Badge key={l} className="font-mono">{l}</Badge>)}
+                </div>
+                {a && a.asks.length > 0 ? (
+                  <div>
+                    <p className="text-sm font-medium">To make this ready</p>
+                    <ul className="mt-1 flex list-disc flex-col gap-1 pl-5 text-sm text-muted-foreground">
+                      {a.asks.map((k) => <li key={k.title}><span className="text-foreground">{k.title}.</span> {k.asks}{k.detail ? ` (${k.detail})` : ''}</li>)}
+                    </ul>
+                  </div>
+                ) : a?.readiness.grade ? <p className="text-sm text-muted-foreground">Nothing missing that the checks can see.</p> : null}
+                <details className="text-sm">
+                  <summary className="cursor-pointer text-muted-foreground">Description</summary>
+                  <p className="mt-2 whitespace-pre-wrap text-muted-foreground">{t.description.trim() || '(no description)'}</p>
+                </details>
+              </>
+            )}
+          </CardBody>
+        </Card>
+      )}
+
+      {(t || view.builds.length > 0) && (
+        <Card>
+          <CardHeader><CardTitle>Build</CardTitle>{latest && <Badge className="ml-auto" tone={latest.status === 'complete' ? 'ok' : latest.status === 'running' ? 'live' : latest.status === 'failed' ? 'bad' : 'neutral'}>{latest.status}</Badge>}</CardHeader>
+          <CardBody className="flex flex-col gap-3">
+            {buildRunning && latest ? (
+              <>
+                <Activity runId={latest.runId} />
+                <div><Button size="sm" onClick={() => void api.stopRun(latest.runId).then(refresh)}><Square className="size-3.5" /> Stop</Button></div>
+              </>
+            ) : opened?.prUrl ? (
+              <>
+                <p className="text-sm">A draft pull request is open: <Link href={opened.prUrl}>{opened.prUrl.replace('https://github.com/', '')}</Link></p>
+                <div><Button variant="primary" size="sm" disabled={busy || !!active} onClick={() => void act(() => api.reviewPullRequest(view.row.id, opened.prUrl!))}><GitPullRequest className="size-4" /> {view.reviews.length ? 'Review again' : 'Review this pull request'}</Button></div>
+              </>
+            ) : (
+              <>
+                {(() => {
+                  const authFailure = !!latest?.note && /authenticat|\b401\b|oauth/i.test(latest.note);
+                  const fixed = authFailure && signedInFor === latest?.runId;
+                  return (
+                    <>
+                      {latest?.note && !fixed && <p className="whitespace-pre-wrap text-sm text-muted-foreground">{latest.note}</p>}
+                      {authFailure && !fixed && <div role="alert" className="flex flex-col items-start gap-2"><p className="text-sm text-bad">The agent program is not signed in.</p><SignIn bin="" onResult={(r) => { if (r.ok) setSignedInFor(latest!.runId); setMsg(r.ok ? undefined : { ok: false, text: r.detail }); }} /></div>}
+                      {fixed && <p role="status" className="text-sm text-ok">✓ Signed in. The last build failed before it signed in, so build again.</p>}
+                    </>
+                  );
+                })()}
+                {latest && !latest.note && latest.status !== 'complete' && <p className="text-sm text-muted-foreground">The last build {latest.status === 'stopped' ? 'was stopped' : 'did not finish'} {ago(latest.startedAt)}.</p>}
+                {latest?.status === 'complete' && !latest.prUrl && /could not open the pull request/.test(latest.note ?? '') && (
+                  <div><Button variant="primary" size="sm" disabled={busy} onClick={() => void act(() => api.retryPullRequest(view.row.id))}><GitPullRequest className="size-4" /> Open the pull request</Button></div>
+                )}
+                {latest?.branch && <p className="text-xs text-muted-foreground">Branch <span className="font-mono">{latest.branch}</span> was left in your clone and is not reused.</p>}
+                {t && !t.error && (
+                  <>
+                    <div><Button variant="primary" size="sm" disabled={busy} onClick={() => void act(() => api.startBuild(view.row.id))}><Hammer className="size-4" /> {latest ? 'Build again' : 'Build this ticket'}</Button></div>
+                    <p className="text-xs text-muted-foreground">Works in its own checkout on a new branch, then opens a draft pull request. Nothing is merged or marked ready for you.</p>
+                  </>
+                )}
+              </>
+            )}
+            {msg && <p role={msg.ok ? 'status' : 'alert'} className={msg.ok ? 'text-xs text-muted-foreground' : 'text-sm text-bad'}>{msg.text}</p>}
+          </CardBody>
+        </Card>
+      )}
+    </>
+  );
+}

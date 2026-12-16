@@ -4,8 +4,10 @@ import type { Attention, InboxRow } from '@jidoka/core/inbox';
 import { api } from '@/lib/api';
 import { ATTENTION } from '@/lib/attention';
 import { cn } from '@/lib/utils';
+import { getPref, repoOf, setPref } from '@/lib/prefs';
 import { Button } from '@/components/ui/button';
 import { Detail } from '@/components/detail';
+import { AddPanel } from '@/components/add-panel';
 import { InboxList } from '@/components/inbox-list';
 import { SettingsView } from '@/components/settings-view';
 
@@ -18,26 +20,29 @@ export function App() {
   const [filter, setFilter] = useState<Filter>('all');
   const [selected, setSelected] = useState<string>();
   const [view, setView] = useState<'inbox' | 'settings'>('inbox');
-  const [showStart, setShowStart] = useState(false);
-  const [prText, setPrText] = useState('');
-  const [starting, setStarting] = useState(false);
-  const [startMsg, setStartMsg] = useState<{ ok: boolean; text: string }>();
+  const [showAdd, setShowAdd] = useState(false);
+  const [addMsg, setAddMsg] = useState<string>();
+  const [repoFilter, setRepoFilter] = useState<string>(getPref('repoFilter') ?? 'all');
 
   const load = useCallback((p: Promise<InboxRow[]>) => p.then(setRows).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))), []);
   useEffect(() => { void load(api.inbox()); return api.onChange(() => void load(api.inbox())); }, [load]);
 
-  const startReview = async () => {
-    setStarting(true); setStartMsg(undefined);
-    try {
-      const r = await api.startReview(prText);
-      if (r.ok) { setPrText(''); setShowStart(false); setStartMsg(r.notes.length ? { ok: true, text: r.notes.join(' ') } : undefined); void load(api.inbox()); }
-      else setStartMsg({ ok: false, text: r.error });
-    } finally { setStarting(false); }
+  const added = (r: { workItemId?: string; notes: string[] }) => {
+    setShowAdd(false); setFilter('all'); setRepoFilter('all'); // so the item just added is not hidden by a filter
+    if (r.workItemId) setSelected(r.workItemId);
+    setAddMsg(r.notes.length ? r.notes.join(' ') : undefined);
+    void load(api.inbox());
   };
+  const changeRepo = (v: string) => { setRepoFilter(v); setPref('repoFilter', v); };
 
-  const visible = useMemo(() => (rows ?? []).filter((r) => filter === 'all' || r.attention === filter), [rows, filter]);
-  const count = (f: Filter) => (f === 'all' ? rows?.length ?? 0 : (rows ?? []).filter((r) => r.attention === f).length);
-  const current = (rows ?? []).find((r) => r.id === selected) ?? visible[0];
+  const repoList = useMemo(() => [...new Set((rows ?? []).map((r) => repoOf(r.ticketKey)).filter((x): x is string => !!x))].sort(), [rows]);
+  // A remembered repository that no longer has any work must not hide everything.
+  const activeRepo = repoFilter === 'all' || repoList.includes(repoFilter) ? repoFilter : 'all';
+  const scoped = useMemo(() => (rows ?? []).filter((r) => activeRepo === 'all' || repoOf(r.ticketKey) === activeRepo), [rows, activeRepo]);
+
+  const visible = useMemo(() => scoped.filter((r) => filter === 'all' || r.attention === filter), [scoped, filter]);
+  const count = (f: Filter) => (f === 'all' ? scoped.length : scoped.filter((r) => r.attention === f).length);
+  const current = (rows ?? []).find((r) => r.id === selected && scoped.includes(r)) ?? visible[0];
 
   const navButton = (v: 'inbox' | 'settings', label: string, Icon: typeof Inbox, extra = '') => (
     <button onClick={() => setView(v)} aria-label={label} title={label} aria-current={view === v ? 'page' : undefined}
@@ -59,19 +64,14 @@ export function App() {
           <span className="text-base font-semibold tracking-tight">Inbox</span>
         </div>
         <div className="px-3 pt-3">
-          {showStart ? (
-            <form className="flex flex-col gap-2" onSubmit={(e) => { e.preventDefault(); void startReview(); }}>
-              <input autoFocus value={prText} onChange={(e) => setPrText(e.target.value)} placeholder="Pull request URL or owner/repo#123" className="h-9 rounded-lg border border-border bg-muted/50 px-3 text-sm focus-visible:outline-2 focus-visible:outline-primary" />
-              <div className="flex gap-2">
-                <Button type="submit" variant="primary" size="sm" disabled={starting || !prText.trim()}>{starting ? 'Starting…' : 'Start review'}</Button>
-                <Button type="button" variant="ghost" size="sm" onClick={() => { setShowStart(false); setStartMsg(undefined); }}>Cancel</Button>
-                <Button type="button" variant="ghost" size="sm" className="ml-auto" onClick={() => { setShowStart(false); setView('settings'); }}>Set up repositories</Button>
-              </div>
-            </form>
-          ) : (
-            <Button variant="outline" size="sm" onClick={() => setShowStart(true)}><GitPullRequest className="size-4" /> Review a pull request</Button>
+          <Button variant="outline" size="sm" onClick={() => { setShowAdd(true); setAddMsg(undefined); }}><GitPullRequest className="size-4" /> Add an issue or pull request</Button>
+          {addMsg && <p role="status" className="mt-2 text-xs text-muted-foreground">{addMsg}</p>}
+          {repoList.length > 1 && (
+            <select aria-label="Repository" value={activeRepo} onChange={(e) => changeRepo(e.target.value)} className="mt-2 h-8 w-full rounded-lg border border-border bg-muted/50 px-2 text-xs focus-visible:outline-2 focus-visible:outline-primary">
+              <option value="all">All repositories</option>
+              {repoList.map((r) => <option key={r} value={r}>{r}</option>)}
+            </select>
           )}
-          {startMsg && <p role={startMsg.ok ? 'status' : 'alert'} className={cn('mt-2 text-xs', startMsg.ok ? 'text-muted-foreground' : 'text-bad')}>{startMsg.text}</p>}
         </div>
         <nav className="flex gap-1.5 px-3 py-3" aria-label="Filter">
           {FILTERS.map((f) => (
@@ -101,6 +101,7 @@ export function App() {
         {current ? <Detail row={current} /> : <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Select a work item</div>}
       </main>
       </>}
+      {showAdd && <AddPanel onClose={() => setShowAdd(false)} onDone={added} onOpenItem={(id) => { setShowAdd(false); setFilter('all'); setRepoFilter('all'); setSelected(id); }} onOpenSettings={() => { setShowAdd(false); setView('settings'); }} />}
     </div>
   );
 }

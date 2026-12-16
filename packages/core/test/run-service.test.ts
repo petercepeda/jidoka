@@ -16,10 +16,13 @@ function setup(o: { result?: AgentResult; pr?: Lookup<PullRequest>; files?: Look
   let release!: (r: AgentResult) => void;
   const gate = new Promise<AgentResult>((r) => (release = r));
   const runner: AgentRunner = { start: (s) => { starts.push(s); return { done: o.result ? Promise.resolve(o.result) : gate, stop: () => release({ ...fakeResult([]), signalled: true, outcome: { status: 'stopped', reason: 'signalled', resumable: true } }) }; } };
-  const forge: Pick<Forge, 'getPullRequest' | 'changedFiles' | 'readFileAtBase'> = {
+  const forge: Pick<Forge, 'getPullRequest' | 'changedFiles' | 'readFileAtBase' | 'openPullRequest' | 'findPullRequestByBranch' | 'unresolvedThreads'> = {
     getPullRequest: async () => o.pr ?? { kind: 'found', value: pr },
     changedFiles: async () => o.files ?? { kind: 'found', value: [{ path: 'a.ts', additions: 5, deletions: 1 }] },
     readFileAtBase: async () => ({ kind: 'absent' }),
+    openPullRequest: async () => ({ ok: false, error: 'not used by reviews' }),
+    findPullRequestByBranch: async () => ({ kind: 'absent' }),
+    unresolvedThreads: async () => ({ kind: 'absent' }),
   };
   const workspace: Workspace = { prepare: async () => o.ws ?? { ok: true, cwd: '/work/x', notes: [] } };
   const changes: number[] = [];
@@ -64,6 +67,14 @@ test('a second review of the same pull request is refused while one runs, then a
   t.release(fakeResult([final]));
   await first.done;
   assert.ok((await t.svc.startReview(ref)).ok);
+});
+test('the run is handed every changed file, and a newer review replaces the open draft', async () => {
+  const t = setup({ result: fakeResult([final]) });
+  const a = await t.svc.startReview(ref); assert.ok(a.ok); await a.done;
+  assert.match(t.starts[0]!.prompt, /- a\.ts/);
+  const b = await t.svc.startReview(ref); assert.ok(b.ok); await b.done;
+  const wi = t.store.findWorkItemByTicket('github', prKey(ref))!;
+  assert.deepEqual(t.store.draftsForWorkItem(wi.id).map((d) => d.status).sort(), ['discarded', 'draft']);
 });
 test('the same pull request reuses its work item', async () => {
   const t = setup({ result: fakeResult([final]) });

@@ -50,8 +50,22 @@ test('what is sent: included comments only, no briefing (D5)', () => {
   const { content } = parseReviewDraft(msg([{ path: 'a.ts', line: 1, body: 'Nit: a.' }, { path: 'b.ts', line: 2, body: 'Issue: b.' }]));
   content.comments[0]!.included = false;
   const out = toPendingReview(content);
-  assert.deepEqual(out.comments, [{ path: 'b.ts', line: 2, body: 'Issue: b.' }]);
+  assert.deepEqual(out.comments, [{ path: 'b.ts', line: 2, body: '⚠️ Issue: b.' }]);
   assert.ok(!JSON.stringify(out).includes('BRIEFING'));
+});
+test('posted review: assessment, counted line, risk and byline; comments carry their emoji', () => {
+  const { content } = parseReviewDraft(msg([{ path: 'a.ts', line: 1, body: 'Nit: a.' }, { path: 'b.ts', line: 2, body: 'Issue: b.' }, { path: 'c.ts', line: 3, body: 'Suggestion: c.' }, { path: 'd.ts', line: 4, body: 'Suggestion: d.' }]));
+  content.summary = 'A solid change.';
+  content.comments[0]!.included = false;
+  content.risk = { grade: 'medium', likelihood: 'medium', impact: 'low', reasons: ['source changed with no test files changed'], listSource: 'built-in', facts: { filesChanged: 1, linesChanged: 3, testFilesChanged: 0, sourceFilesChanged: 1 } };
+  const out = toPendingReview(content);
+  assert.ok(out.summary.startsWith('A solid change.'));
+  assert.ok(out.summary.includes('1 ⚠️ Issue, 2 💡 Suggestions'), 'the excluded Nit is not counted');
+  assert.ok(out.summary.includes('**Merge risk: medium**'));
+  assert.ok(out.summary.includes('- source changed with no test files changed'));
+  assert.ok(out.summary.endsWith('🤖 _Posted by Jidoka on my behalf._'));
+  assert.equal(out.comments[1]!.body, '💡 Suggestion: c.');
+  assert.equal(toPendingReview({ ...content, comments: out.comments.map((c, i) => ({ ...c, label: null, included: true })) }).comments[0]!.body, '⚠️ Issue: b.', 'already-prefixed text is not prefixed twice');
 });
 test('serialize round-trips; garbage is unreadable, not a crash', () => {
   const { content } = parseReviewDraft(msg([{ path: 'a.ts', line: 1, body: 'Nit: a.' }]));
@@ -85,7 +99,7 @@ test('send: the person\'s edits are saved first and are what gets sent', async (
   assert.equal((await sendReviewDraft({ store, forge }, 'd1', edited)).ok, false);
   assert.equal(store.getDraft('d1')!.status, 'draft', 'a failed send leaves the draft open');
   assert.equal(deserializeReview(store.getDraft('d1')!.body)!.comments[0]!.body, 'Blocker: EDITED by the person.', 'edits survive the failure');
-  assert.equal((calls[0]!.comments as { body: string }[])[0]!.body, 'Blocker: EDITED by the person.');
+  assert.equal((calls[0]!.comments as { body: string }[])[0]!.body, '🚫 Blocker: EDITED by the person.', 'the posted comment gets its emoji; the stored text stays plain');
   assert.equal(calls[0]!.comments.length, 3);
 });
 test('send: an existing pending review stops the send and leaves the draft untouched', async () => {
@@ -153,4 +167,23 @@ test('demo drafts carry an overview and risk facts', () => {
     assert.ok(c.overview && c.overview.parts.length >= 2);
     assert.ok(c.risk?.facts);
   }
+});
+test('a draft saved with the old byline is not given a second one', () => {
+  const { content } = parseReviewDraft(msg([{ path: 'a.ts', line: 1, body: 'Praise: good.' }]));
+  content.summary = 'Fine.\n\n_Drafted by an AI agent on behalf of the reviewer._';
+  const out = toPendingReview(content).summary;
+  assert.ok(!out.includes('Drafted by an AI agent'));
+  assert.equal(out.split('Posted by Jidoka').length, 2);
+});
+test('send with replace passes it to the host and retires the older pending draft', async () => {
+  const { store, calls } = setup();
+  const seen: unknown[] = [];
+  const forge: Pick<Forge, 'createPendingReview'> = { createPendingReview: async (_r, s, c, o) => { seen.push(o); calls.push({ summary: s, comments: c }); return { ok: true }; } };
+  const first = store.getDraft('d1')!;
+  store.insertDraft({ ...first, id: 'd-new', status: 'draft' });
+  store.setDraftStatus('d1', 'pending_on_host');
+  assert.deepEqual(await sendReviewDraft({ store, forge }, 'd-new', undefined, { replace: true }), { ok: true });
+  assert.deepEqual(seen, [{ replace: true }]);
+  assert.equal(store.getDraft('d1')!.status, 'discarded');
+  assert.equal(store.getDraft('d-new')!.status, 'pending_on_host');
 });

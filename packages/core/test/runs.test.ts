@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { aggregateUsage, classifyOutcome, closingResult, extractQuestions, groupRuns, outcomePatch, parseStream } from '../src/runs.js';
+import { aggregateUsage, classifyOutcome, closingResult, extractQuestions, groupRuns, latestActivity, outcomePatch, parseStream } from '../src/runs.js';
 import type { Run } from '../src/model.js';
 
 const line = (o: object) => JSON.stringify(o);
@@ -104,4 +104,19 @@ test('open decisions are read from a fenced block, stripped from the text, and b
 test('a malformed questions block yields none rather than an error, and a question with one option is dropped', () => {
   assert.deepEqual(extractQuestions('x\n```jidoka-questions\n{nope\n```').questions, []);
   assert.deepEqual(extractQuestions('```jidoka-questions\n[{"question":"q","options":[{"label":"only"}]}]\n```').questions, []);
+});
+
+test('activity: the last readable thing a run did, and how many tool calls so far', () => {
+  const line = (content: unknown[]) => JSON.stringify({ type: 'assistant', message: { content } });
+  const none = latestActivity(parseStream(''));
+  assert.deepEqual(none, { steps: 0 });
+  const a = latestActivity(parseStream([
+    line([{ type: 'text', text: 'Let me look at the layout.' }]),
+    line([{ type: 'tool_use', name: 'Read', input: { file_path: 'src/App.tsx' } }]),
+    line([{ type: 'tool_use', name: 'Bash', input: { command: 'npm   run\ntypecheck' } }]),
+  ].join('\n')));
+  assert.deepEqual(a, { line: 'Running: npm run typecheck', steps: 2 });
+  assert.equal(latestActivity(parseStream(line([{ type: 'text', text: 'x'.repeat(300) }]))).line!.length, 120);
+  assert.equal(latestActivity(parseStream(line([{ type: 'tool_use', name: 'Edit', input: { file_path: 'a.ts' } }]))).line, 'Editing a.ts');
+  assert.equal(latestActivity(parseStream(line([{ type: 'tool_use', name: 'Mystery', input: null }]))).line, 'Using Mystery');
 });

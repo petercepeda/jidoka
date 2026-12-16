@@ -2,7 +2,7 @@ import { spawn as nodeSpawn } from 'node:child_process';
 import type { Proc, Spawn } from './agent-cli.js';
 
 /** On Windows a command-line tool installed through npm is a .cmd shim, which needs a shell; arguments with spaces then need quoting. */
-export const quoteArg = (a: string): string => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
+export const quoteArg = (a: string): string => (/[\s"&|<>^()]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
 
 export const spawnProcess: Spawn = (bin, args, opts): Proc => {
   const win = process.platform === 'win32';

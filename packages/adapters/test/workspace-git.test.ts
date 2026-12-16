@@ -36,3 +36,57 @@ test('Windows launcher quoting keeps an argument with spaces as one argument', (
   assert.equal(quoteArg('Edit Write NotebookEdit'), '"Edit Write NotebookEdit"');
   assert.equal(quoteArg('say "hi"'), '"say \\"hi\\""');
 });
+test('a build cuts a new branch from the remote base, and a taken name gets the next free suffix', async () => {
+  const t = ws([
+    [/symbolic-ref/, { stdout: 'origin/main' }], [/rev-parse --verify --quiet refs\/remotes\/origin\/main/, {}], [/fetch --prune/, {}],
+    [/rev-parse --verify --quiet refs\/heads\/jidoka\/7-x$/, {}], [/worktree add -b jidoka\/7-x-2/, {}],
+  ]);
+  const r = await t.w.prepare({ runId: 'r1', kind: 'implement', repo: 'acme/widgets', branch: 'jidoka/7-x' });
+  assert.ok(r.ok);
+  assert.equal(r.branch, 'jidoka/7-x-2');
+  assert.equal(r.baseBranch, 'main');
+  assert.ok(t.calls.some((c) => c.startsWith('worktree add -b jidoka/7-x-2 ') && c.endsWith(' origin/main')));
+});
+test('publishing refuses a dirty tree, skips an empty branch, and pushes real commits', async () => {
+  const base: [RegExp, { code?: number; stdout?: string }][] = [[/symbolic-ref/, { stdout: 'origin/main' }]];
+  const dirty = ws([...base, [/status --porcelain/, { stdout: ' M a.ts\n' }]]);
+  const d = await dirty.w.publish({ repo: 'acme/widgets', cwd: '/work/r1', branch: 'b' });
+  assert.ok(!d.ok && /uncommitted/.test(d.error));
+  assert.ok(!dirty.calls.some((c) => c.startsWith('push')), 'nothing is pushed from a dirty tree');
+
+  const none = ws([...base, [/status --porcelain/, {}], [/rev-list --count origin\/main\.\.HEAD/, { stdout: '0\n' }]]);
+  const n = await none.w.publish({ repo: 'acme/widgets', cwd: '/work/r1', branch: 'b' });
+  assert.ok(n.ok && n.commits === 0);
+  assert.ok(!none.calls.some((c) => c.startsWith('push')));
+
+  const some = ws([...base, [/status --porcelain/, {}], [/rev-list --count/, { stdout: '3\n' }], [/push --set-upstream origin b/, {}], [/log --format=%s/, { stdout: 'feat: a\nfix: b\n' }], [/diff --numstat origin\/main\.\.\.HEAD/, { stdout: '2\t1\tsrc/a.ts\n-\t-\timg.png\n' }]]);
+  const s = await some.w.publish({ repo: 'acme/widgets', cwd: '/work/r1', branch: 'b' });
+  assert.ok(s.ok && s.commits === 3);
+  assert.deepEqual(s.ok && s.facts, { commits: ['feat: a', 'fix: b'], files: [{ path: 'src/a.ts', additions: 2, deletions: 1 }, { path: 'img.png', additions: 0, deletions: 0 }] });
+
+  const bad = ws([...base, [/status --porcelain/, {}], [/rev-list --count/, { stdout: '1\n' }], [/push/, { code: 1, stderr: 'permission denied' }]]);
+  const b = await bad.w.publish({ repo: 'acme/widgets', cwd: '/work/r1', branch: 'b' });
+  assert.ok(!b.ok && /permission denied/.test(b.error));
+});
+test('addressing comments starts at the pull request branch tip, and pushes new commits back to that branch without forcing', async () => {
+  const t = ws([[/fetch origin \+refs\/heads\/feat:refs\/remotes\/origin\/feat/, {}], [/worktree add --detach/, {}], [/status --porcelain/, { stdout: '' }], [/rev-list --count origin\/feat\.\.HEAD/, { stdout: '2\n' }], [/push origin HEAD:refs\/heads\/feat/, {}]]);
+  const r = await t.w.prepare({ runId: 'r1', kind: 'address_comments', repo: 'acme/widgets', continueBranch: 'feat' });
+  assert.ok(r.ok);
+  assert.ok(t.calls.includes(`worktree add --detach ${path.join('/work', 'r1')} origin/feat`));
+  const p = await t.w.publish({ repo: 'acme/widgets', cwd: path.join('/work', 'r1'), branch: 'feat', continueBranch: 'feat' });
+  assert.ok(p.ok && p.commits === 2);
+  assert.ok(!t.calls.some((c) => /--force|-f\b|\+HEAD/.test(c.replace('+refs/heads', ''))), 'never force-pushes');
+});
+test('addressing comments pushes nothing when the run added no commits, and refuses a dirty tree or a rejected push', async () => {
+  const none = ws([[/status --porcelain/, { stdout: '' }], [/rev-list --count/, { stdout: '0\n' }]]);
+  assert.deepEqual(await none.w.publish({ repo: 'acme/widgets', cwd: '/work/r', branch: 'feat', continueBranch: 'feat' }), { ok: true, commits: 0, notes: [], base: 'feat' });
+  assert.ok(!none.calls.some((c) => c.startsWith('push')));
+  const dirty = await ws([[/status --porcelain/, { stdout: ' M a.ts' }]]).w.publish({ repo: 'acme/widgets', cwd: '/work/r', branch: 'feat', continueBranch: 'feat' });
+  assert.ok(!dirty.ok && /uncommitted/.test(dirty.error));
+  const rejected = await ws([[/status --porcelain/, { stdout: '' }], [/rev-list --count/, { stdout: '1\n' }], [/^push/, { code: 1, stderr: '! [rejected] non-fast-forward' }]]).w.publish({ repo: 'acme/widgets', cwd: '/work/r', branch: 'feat', continueBranch: 'feat' });
+  assert.ok(!rejected.ok && /pushed to it since/.test(rejected.error));
+});
+test('a branch that cannot be fetched says so, naming forks as the likely cause', async () => {
+  const r = await ws([[/fetch/, { code: 1, stderr: 'couldn\'t find remote ref' }]]).w.prepare({ runId: 'r', kind: 'address_comments', repo: 'acme/widgets', continueBranch: 'feat' });
+  assert.ok(!r.ok && /fork/.test(r.error));
+});

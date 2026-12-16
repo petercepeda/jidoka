@@ -6,6 +6,7 @@ import type { PermissionMode } from '@jidoka/core';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { Button } from './ui/button';
+import { SignIn } from './sign-in';
 import { Card, CardBody, CardHeader, CardTitle } from './ui/card';
 
 const input = 'h-9 w-full rounded-lg border border-border bg-muted/50 px-3 text-sm focus-visible:outline-2 focus-visible:outline-primary';
@@ -99,7 +100,8 @@ export function SettingsView() {
         <input className={input} value={value} placeholder={placeholder} onChange={(e) => set({ [key]: e.target.value } as Partial<Form>)} />
         <Button onClick={() => void test(tool, value)} disabled={tools[tool]?.busy}>{tools[tool]?.busy ? 'Testing…' : 'Test'}</Button>
       </div>
-      {tools[tool]?.detail && <span className={cn('text-xs', tools[tool]?.ok ? 'text-ok' : 'text-bad')}>{tools[tool]?.ok ? '✓ ' : '✗ '}{tools[tool]?.detail}</span>}
+      {tools[tool]?.detail && <span className={cn('text-xs', tools[tool]?.busy ? 'text-muted-foreground' : tools[tool]?.ok ? 'text-ok' : 'text-bad')}>{tools[tool]?.busy ? '' : tools[tool]?.ok ? '✓ ' : '✗ '}{tools[tool]?.detail}</span>}
+      {tool === 'claude' && tools.claude?.ok === false && /not signed in/.test(tools.claude.detail ?? '') && <SignIn bin={form.claudePath} onResult={(r) => setTools((t) => ({ ...t, claude: { ok: r.ok, detail: r.detail } }))} />}
     </Field>
   );
 

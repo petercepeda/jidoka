@@ -1,5 +1,5 @@
 import type {
-  ChangedFile, CheckAnnotation, CheckSummary, Forge, Lookup, PullRequest, PullRequestRef, ReviewThread,
+  ChangedFile, CheckAnnotation, CheckSummary, Forge, Lookup, PullRequest, PullRequestRef, PullRequestSummary, ReviewThread, ReviewThreadDetail,
 } from '@jidoka/core';
 import type { Exec } from './exec.js';
 
@@ -55,6 +55,12 @@ export class GitHubForge implements Forge {
     return r.ok ? { kind: 'found', value: r.value.map((p) => toPr(repo, p)) } : unavailable(r.error);
   }
 
+  async listOpenPullRequests(repo: string, limit = 50): Promise<Lookup<PullRequestSummary[]>> {
+    const r = await this.json<{ number: number; title: string; url: string; author?: { login?: string } | null; isDraft: boolean; updatedAt?: string }[]>(['pr', 'list', '--repo', repo, '--state', 'open', '--limit', String(limit), '--json', 'number,title,url,author,isDraft,updatedAt']);
+    if (!r.ok) return r.notFound ? { kind: 'absent' } : unavailable(r.error);
+    return { kind: 'found', value: r.value.map((p) => ({ number: p.number, title: p.title, url: p.url, draft: p.isDraft, ...(p.author?.login ? { author: p.author.login } : {}), ...(p.updatedAt ? { updatedAt: p.updatedAt } : {}) })) };
+  }
+
   async changedFiles(ref: PullRequestRef): Promise<Lookup<ChangedFile[]>> {
     const r = await this.json<{ files: ChangedFile[] }>(['pr', 'view', String(ref.number), '--repo', ref.repo, '--json', 'files']);
     if (!r.ok) return r.notFound ? { kind: 'absent' } : unavailable(r.error);
@@ -81,6 +87,39 @@ export class GitHubForge implements Forge {
       after = conn.pageInfo.endCursor;
     }
     return unavailable('too many review threads to page through'); // never return a silently truncated list
+  }
+
+  /** The conversations still open, with the words in them. The person's own unsent replies are left out. */
+  async unresolvedThreads(ref: PullRequestRef): Promise<Lookup<ReviewThreadDetail[]>> {
+    const [owner, name] = ref.repo.split('/');
+    const q = `query($o:String!,$n:String!,$num:Int!,$after:String){repository(owner:$o,name:$n){pullRequest(number:$num){reviewThreads(first:50,after:$after){pageInfo{hasNextPage endCursor}nodes{id isResolved isOutdated path line comments(first:30){nodes{author{login} body createdAt state}}}}}}}`;
+    const out: ReviewThreadDetail[] = [];
+    let after: string | null = null;
+    for (let page = 0; page < 20; page++) {
+      const r = await this.graphql<any>(q, { o: owner, n: name, num: ref.number, after });
+      if (!r.ok) return unavailable(r.error);
+      if (r.value.errors?.length) return unavailable(r.value.errors.map((e) => e.message).join('; '));
+      const conn: any = (r.value.data as any)?.repository?.pullRequest?.reviewThreads;
+      if (!conn) return { kind: 'absent' };
+      for (const t of conn.nodes) {
+        if (t.isResolved) continue;
+        const comments = (t.comments.nodes as any[]).filter((c) => c.state !== 'PENDING').map((c) => ({ author: c.author?.login ?? '', body: String(c.body ?? ''), createdAt: c.createdAt ?? '' }));
+        if (!comments.length) continue;
+        out.push({ id: t.id, ...(t.path ? { path: t.path } : {}), ...(t.line ? { line: t.line } : {}), outdated: !!t.isOutdated, comments });
+      }
+      if (!conn.pageInfo.hasNextPage) return { kind: 'found', value: out };
+      after = conn.pageInfo.endCursor;
+    }
+    return unavailable('too many review threads to page through'); // never a silently truncated list
+  }
+
+  /** Posts a reply on a review thread now. Without a pending review attached, the reply is public as soon as it is created. */
+  async replyToThread(threadId: string, body: string): Promise<{ ok: true } | { ok: false; error: string }> {
+    const r = await this.graphql<any>(`mutation($input:AddPullRequestReviewThreadReplyInput!){addPullRequestReviewThreadReply(input:$input){comment{id state}}}`, { input: { pullRequestReviewThreadId: threadId, body } });
+    if (!r.ok) return { ok: false, error: r.error.trim() || 'could not post the reply' };
+    if (r.value.errors?.length) return { ok: false, error: r.value.errors.map((e) => e.message).join('; ') };
+    const state = (r.value.data as any)?.addPullRequestReviewThreadReply?.comment?.state;
+    return state === 'SUBMITTED' ? { ok: true } : { ok: false, error: `the reply was created in state ${state ?? 'unknown'}, expected SUBMITTED` };
   }
 
   async annotations(ref: PullRequestRef): Promise<Lookup<CheckAnnotation[]>> {
@@ -127,14 +166,29 @@ export class GitHubForge implements Forge {
     return /HTTP 404|not found/i.test(r.stderr) ? { kind: 'absent' } : unavailable(r.stderr);
   }
 
-  /** Creates a pending review (no event), so only the person can see and submit it (D2). Never replaces an existing one. */
-  async createPendingReview(ref: PullRequestRef, summary: string, comments: { path: string; line: number; body: string }[]): Promise<{ ok: true } | { ok: false; error: string; existingPending?: boolean }> {
+  /** Opens a DRAFT pull request; marking it ready is the person's act. */
+  async openPullRequest(repo: string, o: { head: string; base: string; title: string; body: string }): Promise<{ ok: true; ref: PullRequestRef } | { ok: false; error: string }> {
+    const r = await this.gh(['pr', 'create', '--repo', repo, '--head', o.head, '--base', o.base, '--title', o.title, '--body-file', '-', '--draft'], { input: o.body });
+    if (r.code !== 0) return { ok: false, error: r.stderr.trim().slice(0, 300) || 'gh pr create failed' };
+    const url = r.stdout.trim().split(/\s+/).pop() ?? '';
+    const m = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/.exec(url);
+    return m ? { ok: true, ref: { repo: m[1]!, number: Number(m[2]), url } } : { ok: false, error: `The pull request may have been created, but its address could not be read from: ${r.stdout.trim().slice(0, 200)}` };
+  }
+
+  /** Creates a pending review (no event), so only the person can see and submit it (D2). Replaces an existing pending review only when asked to (the person confirmed it). */
+  async createPendingReview(ref: PullRequestRef, summary: string, comments: { path: string; line: number; body: string }[], opts: { replace?: boolean } = {}): Promise<{ ok: true } | { ok: false; error: string; existingPending?: boolean }> {
     const [owner, name] = ref.repo.split('/');
     const look = await this.graphql<any>(`query($o:String!,$n:String!,$num:Int!){repository(owner:$o,name:$n){pullRequest(number:$num){id reviews(states:PENDING,first:1){nodes{id}}}}}`, { o: owner, n: name, num: ref.number });
     if (!look.ok) return { ok: false, error: look.error.trim() || 'could not look up the pull request' };
     const pr = (look.value.data as any)?.repository?.pullRequest;
     if (!pr) return { ok: false, error: 'pull request not found' };
-    if (pr.reviews.nodes.length) return { ok: false, error: 'a pending review already exists; submit or discard it first', existingPending: true };
+    const existing = pr.reviews.nodes[0]?.id as string | undefined;
+    if (existing && !opts.replace) return { ok: false, error: 'a pending review already exists; submit or discard it first', existingPending: true };
+    if (existing) {
+      // GitHub allows one pending review per person, so the old one has to go first.
+      const gone = await this.graphql<any>(`mutation($id:ID!){deletePullRequestReview(input:{pullRequestReviewId:$id}){pullRequestReview{id}}}`, { id: existing });
+      if (!gone.ok || gone.value.errors?.length) return { ok: false, error: `could not remove your pending review, so nothing was changed: ${gone.ok ? gone.value.errors!.map((e) => e.message).join('; ') : gone.error.trim()}` };
+    }
     const made = await this.graphql<any>(
       `mutation($input:AddPullRequestReviewInput!){addPullRequestReview(input:$input){pullRequestReview{id state}}}`,
       { input: { pullRequestId: pr.id, body: summary, threads: comments.map((c) => ({ path: c.path, line: c.line, body: c.body })) } },
