@@ -121,6 +121,15 @@ export class GitCheckoutCleaner {
         continue;
       }
 
+      // Re-run the safety check immediately before removal: `git worktree remove`
+      // refuses uncommitted changes but silently succeeds on ahead-of-remote trees,
+      // which would orphan those commits with no warning.
+      const safe = await isSafeToRemove(this.cfg.git, c.checkoutPath);
+      if (!safe) {
+        skipped.push({ runId: c.runId, checkoutPath: c.checkoutPath, reason: 'unpushed commits or uncommitted changes detected before removal' });
+        continue;
+      }
+
       const r = await this.cfg.git(['worktree', 'remove', c.checkoutPath], { cwd: repoDir });
       if (r.code !== 0) {
         skipped.push({ runId: c.runId, checkoutPath: c.checkoutPath, reason: r.stderr.trim() || 'git worktree remove failed' });

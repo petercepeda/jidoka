@@ -148,7 +148,7 @@ test('a detached checkout (no branch) is a candidate and has no branch field', a
 // ── removeCheckouts ─────────────────────────────────────────────────────────
 
 test('remove runs git worktree remove then git worktree prune from the clone', async () => {
-  const { c, calls } = cleaner([[/worktree remove/, {}], [/worktree prune/, {}]]);
+  const { c, calls } = cleaner([...cleanRules, [/worktree remove/, {}], [/worktree prune/, {}]]);
   const candidate: CheckoutCandidate = { runId: 'r1', repo: 'acme/widgets', branch: 'jidoka/5-add-login', checkoutPath: '/work/run_abc', finishedAt: '2024-09-10T00:00:00Z', reason: 'pr_closed' };
   const result = await c.removeCheckouts([candidate]);
   assert.equal(result.removed, 1);
@@ -158,7 +158,7 @@ test('remove runs git worktree remove then git worktree prune from the clone', a
 });
 
 test('prune is called once per clone even when multiple checkouts are removed', async () => {
-  const { c, calls } = cleaner([[/worktree remove/, {}], [/worktree prune/, {}]]);
+  const { c, calls } = cleaner([...cleanRules, [/worktree remove/, {}], [/worktree prune/, {}]]);
   const mk = (id: string, path: string): CheckoutCandidate => ({ runId: id, repo: 'acme/widgets', checkoutPath: path, finishedAt: '2024-09-10T00:00:00Z', reason: 'old' });
   await c.removeCheckouts([mk('r1', '/work/r1'), mk('r2', '/work/r2')]);
   assert.equal(calls.filter((x) => x.includes('worktree prune')).length, 1);
@@ -204,6 +204,21 @@ test('no prune is called when nothing was successfully removed', async () => {
   const candidate: CheckoutCandidate = { runId: 'r1', repo: 'acme/widgets', checkoutPath: '/work/run_abc', finishedAt: '2024-09-10T00:00:00Z', reason: 'old' };
   await c.removeCheckouts([candidate]);
   assert.ok(!calls.some((x) => x.includes('worktree prune')), 'prune not called when nothing removed');
+});
+
+test('a checkout that gained commits between list and remove is skipped, not orphaned', async () => {
+  // Simulates the TOCTOU window: rev-list now shows 1 unpushed commit that was absent at list time.
+  const { c } = cleaner([
+    [/status --porcelain/, { code: 0, stdout: '' }],
+    [/rev-list --count HEAD --not --remotes/, { code: 0, stdout: '1\n' }],
+    [/worktree remove/, {}],
+    [/worktree prune/, {}],
+  ]);
+  const candidate: CheckoutCandidate = { runId: 'r1', repo: 'acme/widgets', checkoutPath: '/work/run_abc', finishedAt: '2024-09-10T00:00:00Z', reason: 'old' };
+  const result = await c.removeCheckouts([candidate]);
+  assert.equal(result.removed, 0);
+  assert.equal(result.skipped.length, 1);
+  assert.equal(result.skipped[0]!.runId, 'r1');
 });
 
 test('safety checks run in the checkout directory, not the clone', async () => {
