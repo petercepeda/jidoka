@@ -61,6 +61,9 @@ export interface Candidate {
   /** Set when it is already a work item, so the picker can open it instead of adding it twice. */
   workItemId?: string;
 }
+/** One open ticket in the backlog, with its scores. */
+export interface BacklogRow extends AuditView { key: string; title: string; url?: string; status?: string; assignee?: string }
+export type BacklogView = { ok: true; items: BacklogRow[]; /** Epics, which hold work and are not work themselves. */ skipped: number; /** The limit was reached, so there may be others. */ more: boolean } | { ok: false; error: string };
 export type AddResult = { ok: true; kind: 'issue' | 'review'; workItemId?: string; notes: string[] } | { ok: false; error: string };
 
 import type { CheckoutCandidate, CleanupResult } from '@jidoka/adapters';
@@ -84,6 +87,8 @@ export interface JidokaApi {
   addLink(text: string): Promise<AddResult>;
   /** Open issues or pull requests on one of the configured repositories, or open tickets in the configured Jira project. */
   listCandidates(source: string, kind: Candidate['kind']): Promise<{ ok: true; items: Candidate[]; /** There are more than were fetched. */ more?: boolean } | { ok: false; error: string }>;
+  /** The open tickets of one product, Jira project or configured repository, each scored. */
+  listBacklog(source: string): Promise<BacklogView>;
   /** Adds one issue (files it) or pull request (starts a review) by number, on a configured repository. */
   addItem(repo: string, kind: 'issue' | 'pr', number: number): Promise<AddResult>;
   /** Implements the work item's ticket on its own branch and opens a draft pull request. `repo` is for a Jira ticket, which does not name one. */
@@ -128,4 +133,4 @@ export interface JidokaApi {
   onChange(cb: () => void): () => void;
 }
 
-export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', prStatus: 'jidoka:pr-status', resolveConflicts: 'jidoka:resolve-conflicts', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', openRun: 'jidoka:open-run', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', testJira: 'jidoka:test-jira', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;
+export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', listBacklog: 'jidoka:list-backlog', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', prStatus: 'jidoka:pr-status', resolveConflicts: 'jidoka:resolve-conflicts', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', openRun: 'jidoka:open-run', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', testJira: 'jidoka:test-jira', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;

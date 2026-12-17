@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { GitPullRequest, Inbox, Settings as SettingsIcon, Sparkles } from 'lucide-react';
+import { GitPullRequest, Inbox, ListOrdered, Settings as SettingsIcon, Sparkles } from 'lucide-react';
 import type { Attention, InboxRow } from '@jidoka/core/inbox';
 import { api } from '@/lib/api';
 import { ATTENTION } from '@/lib/attention';
@@ -8,9 +8,11 @@ import { getPref, repoOf, setPref } from '@/lib/prefs';
 import { Button } from '@/components/ui/button';
 import { Detail } from '@/components/detail';
 import { AddPanel } from '@/components/add-panel';
+import { BacklogView } from '@/components/backlog-view';
 import { InboxList } from '@/components/inbox-list';
 import { SettingsView } from '@/components/settings-view';
 
+type View = 'inbox' | 'backlog' | 'settings';
 type Filter = 'all' | Attention;
 const FILTERS: Filter[] = ['all', 'needs_decision', 'running', 'failed'];
 
@@ -19,7 +21,9 @@ export function App() {
   const [error, setError] = useState<string>();
   const [filter, setFilter] = useState<Filter>('all');
   const [selected, setSelected] = useState<string>();
-  const [view, setView] = useState<'inbox' | 'settings'>('inbox');
+  const [view, setView] = useState<View>('inbox');
+  /** Once visited, the backlog stays loaded behind the other pages, so coming back to it keeps your place. */
+  const [backlogSeen, setBacklogSeen] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
   const [addMsg, setAddMsg] = useState<string>();
   const [repoFilter, setRepoFilter] = useState<string>(getPref('repoFilter') ?? 'all');
@@ -33,6 +37,8 @@ export function App() {
     setAddMsg(r.notes.length ? r.notes.join(' ') : undefined);
     void load(api.inbox());
   };
+  const openItem = (id: string) => { setView('inbox'); setFilter('all'); setRepoFilter('all'); setSelected(id); };
+  const inInbox = useMemo(() => new Map((rows ?? []).flatMap((r) => (r.ticketKey ? [[r.ticketKey, r.id] as const] : []))), [rows]);
   const changeRepo = (v: string) => { setRepoFilter(v); setPref('repoFilter', v); };
 
   const repoList = useMemo(() => [...new Set((rows ?? []).map((r) => repoOf(r.ticketKey)).filter((x): x is string => !!x))].sort(), [rows]);
@@ -44,8 +50,8 @@ export function App() {
   const count = (f: Filter) => (f === 'all' ? scoped.length : scoped.filter((r) => r.attention === f).length);
   const current = (rows ?? []).find((r) => r.id === selected && scoped.includes(r)) ?? visible[0];
 
-  const navButton = (v: 'inbox' | 'settings', label: string, Icon: typeof Inbox, extra = '') => (
-    <button onClick={() => setView(v)} aria-label={label} title={label} aria-current={view === v ? 'page' : undefined}
+  const navButton = (v: View, label: string, Icon: typeof Inbox, extra = '') => (
+    <button onClick={() => { setView(v); if (v === 'backlog') setBacklogSeen(true); }} aria-label={label} title={label} aria-current={view === v ? 'page' : undefined}
       className={cn('flex size-10 items-center justify-center rounded-xl transition-colors', view === v ? 'bg-primary/15 text-primary' : 'text-muted-foreground hover:bg-accent hover:text-foreground', extra)}>
       <Icon className="size-5" />
     </button>
@@ -57,9 +63,11 @@ export function App() {
         <div className="flex size-8 items-center justify-center text-foreground" aria-hidden="true"><Sparkles className="size-4" /></div>
         <div aria-hidden="true" className="w-8 border-t border-border" />
         {navButton('inbox', 'Inbox', Inbox)}
+        {navButton('backlog', 'Backlog', ListOrdered)}
         {navButton('settings', 'Settings', SettingsIcon, 'mt-auto')}
       </nav>
-      {view === 'settings' ? <main className="min-w-0 flex-1 overflow-y-auto"><SettingsView /></main> : <>
+      {backlogSeen && <main hidden={view !== 'backlog'} className="min-w-0 flex-1 overflow-y-auto"><BacklogView active={view === 'backlog'} inInbox={inInbox} onOpen={openItem} onOpenSettings={() => setView('settings')} /></main>}
+      {view === 'settings' ? <main className="min-w-0 flex-1 overflow-y-auto"><SettingsView /></main> : view === 'inbox' && <>
       <aside className="flex w-[400px] shrink-0 flex-col border-r border-border bg-card/40">
         <div className="flex items-center gap-2 px-4 pt-4">
           <span className="text-base font-semibold tracking-tight">Inbox</span>
@@ -102,7 +110,7 @@ export function App() {
         {current ? <Detail row={current} /> : <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Select a work item</div>}
       </main>
       </>}
-      {showAdd && <AddPanel onClose={() => setShowAdd(false)} onDone={added} onOpenItem={(id) => { setShowAdd(false); setFilter('all'); setRepoFilter('all'); setSelected(id); }} onOpenSettings={() => { setShowAdd(false); setView('settings'); }} />}
+      {showAdd && <AddPanel onClose={() => setShowAdd(false)} onDone={added} onOpenItem={(id) => { setShowAdd(false); openItem(id); }} onOpenSettings={() => { setShowAdd(false); setView('settings'); }} />}
     </div>
   );
 }

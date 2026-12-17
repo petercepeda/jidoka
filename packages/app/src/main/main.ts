@@ -3,9 +3,9 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { activityLog, autoSendReplies, composition, readResolution, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, buildInbox, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type AuditContext, type JiraSettings, type Settings, type Store, TicketRouter } from '@jidoka/core';
+import { activityLog, autoSendReplies, composition, readResolution, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, buildInbox, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
 import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, httpFetch, readTail, spawnProcess, trackedFiles } from '@jidoka/adapters';
-import { IPC, type AddResult, type Candidate, type AuditView, type BuildView, type CheckoutCandidate, type JiraTokenState, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
+import { IPC, type AddResult, type Candidate, type AuditView, type BacklogRow, type BacklogView, type BuildView, type CheckoutCandidate, type JiraTokenState, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
 
 // One process owns the store and background work (A6).
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -96,15 +96,45 @@ function getCtx(): Ctx {
 const RUBRIC = buildRubric().checks;
 const ticketCache = new Map<string, { at: number; view: TicketView }>();
 
-/** What the audit may know about the files a ticket names. Only a ticket in a product is checked, against that product's repositories (G9). */
-async function pathContext(text: string, repos: string[]): Promise<AuditContext> {
-  const paths = namedPaths(text);
-  if (!paths.length || !repos.length) return {};
-  const files = new Map(await Promise.all(Object.entries(getCtx().settings.repos).map(async ([repo, dir]) => {
-    const r = await trackedFiles(execCommand('git', 20_000), dir);
-    return [repo, r.kind === 'found' ? r.value : undefined] as const;
-  })));
-  return { resolvePaths: (p) => resolveNamedPaths(p, repos, files) };
+type RepoFiles = Map<string, string[] | undefined>;
+/** The files each configured repository tracks. One whose clone could not be read is undefined, not empty. */
+const repoFiles = async (): Promise<RepoFiles> => new Map(await Promise.all(Object.entries(getCtx().settings.repos).map(async ([repo, dir]) => {
+  const r = await trackedFiles(execCommand('git', 20_000), dir);
+  return [repo, r.kind === 'found' ? r.value : undefined] as const;
+})));
+
+/**
+ * Scores one ticket. The files it names are looked up only when it belongs to a product, in that product's repositories (G9).
+ * `files` is asked only when a ticket needs it, so a list of tickets can share one reading.
+ */
+async function scoreTicket(t: Ticket, files: () => Promise<RepoFiles>): Promise<{ audit: AuditView; product?: NonNullable<TicketView['product']> }> {
+  const products = productsForTicket(getCtx().settings.products, t);
+  const repos = [...new Set(products.flatMap((p) => p.repos))];
+  const check = repos.length > 0 && namedPaths(`${t.title}\n${t.description}`).length > 0 ? await files() : undefined;
+  const a = auditTicket(t, RUBRIC, check ? { resolvePaths: (p) => resolveNamedPaths(p, repos, check) } : {});
+  const audit: AuditView = {
+    readiness: { ...(a.readiness.score !== undefined ? { score: a.readiness.score } : {}), ...(a.readiness.grade ? { grade: a.readiness.grade, label: GRADE_LABELS.readiness[a.readiness.grade] } : {}) },
+    hygiene: { ...(a.hygiene.score !== undefined ? { score: a.hygiene.score } : {}), ...(a.hygiene.grade ? { grade: a.hygiene.grade, label: GRADE_LABELS.hygiene[a.hygiene.grade] } : {}) },
+    asks: a.results.filter((r) => r.dimension === 'readiness' && r.status === 'fail').map((r) => ({ title: r.title, asks: r.asks, ...(r.detail ? { detail: r.detail } : {}) })),
+  };
+  return { audit, ...(products.length ? { product: { name: products.map((p) => p.name).join(' + '), repos } } : {}) };
+}
+
+/** The open tickets of one product, Jira project or configured repository, scored. */
+async function listBacklog(id: string): Promise<BacklogView> {
+  const c = getCtx();
+  const source = ticketSources(c.settings).find((s) => s.id === id) ?? (Object.hasOwn(c.settings.repos, id) ? { project: id } : undefined);
+  if (!source) return { ok: false, error: 'Choose one of your products, projects or repositories.' };
+  try {
+    const all = await c.tickets.searchBacklog({ project: source.project, ...('components' in source && source.components ? { components: source.components } : {}), limit: 100 });
+    const { kept, skipped } = skipContainers(all);
+    let files: Promise<RepoFiles> | undefined;
+    const items = await Promise.all(kept.map(async (t): Promise<BacklogRow> => {
+      const { audit } = await scoreTicket(t, () => (files ??= repoFiles()));
+      return { key: t.key, title: t.title, ...audit, ...(t.url ? { url: t.url } : {}), ...(t.status ? { status: t.status } : {}), ...(t.assignee ? { assignee: t.assignee } : {}) };
+    }));
+    return { ok: true, items, skipped, more: all.length >= 100 };
+  } catch (e) { return { ok: false, error: `Could not list the open tickets: ${(e as Error).message}` }; }
 }
 
 /** Reads the ticket live (briefly cached) and scores it. A failed read says so; it never looks like an empty ticket. */
@@ -116,15 +146,8 @@ async function ticketView(key: string, fresh = false): Promise<TicketView> {
     const t = await getCtx().tickets.getTicket(key);
     if (!t) view = { key, title: key, description: '', labels: [], error: 'This ticket was not found, or you no longer have access to it.' };
     else {
-      const products = productsForTicket(getCtx().settings.products, t);
-      const repos = [...new Set(products.flatMap((p) => p.repos))];
-      const a = auditTicket(t, RUBRIC, await pathContext(`${t.title}\n${t.description}`, repos));
-      const audit: AuditView = {
-        readiness: { ...(a.readiness.score !== undefined ? { score: a.readiness.score } : {}), ...(a.readiness.grade ? { grade: a.readiness.grade, label: GRADE_LABELS.readiness[a.readiness.grade] } : {}) },
-        hygiene: { ...(a.hygiene.score !== undefined ? { score: a.hygiene.score } : {}), ...(a.hygiene.grade ? { grade: a.hygiene.grade, label: GRADE_LABELS.hygiene[a.hygiene.grade] } : {}) },
-        asks: a.results.filter((r) => r.dimension === 'readiness' && r.status === 'fail').map((r) => ({ title: r.title, asks: r.asks, ...(r.detail ? { detail: r.detail } : {}) })),
-      };
-      view = { key, title: t.title, description: t.description, labels: t.labels, audit, ...(t.url ? { url: t.url } : {}), ...(products.length ? { product: { name: products.map((p) => p.name).join(' + '), repos } } : {}) };
+      const { audit, product } = await scoreTicket(t, repoFiles);
+      view = { key, title: t.title, description: t.description, labels: t.labels, audit, ...(t.url ? { url: t.url } : {}), ...(product ? { product } : {}) };
     }
   } catch (e) {
     view = { key, title: key, description: '', labels: [], error: `Could not read the ticket: ${(e as Error).message}` };
@@ -263,6 +286,7 @@ app.whenReady().then(() => {
       return { ok: true, items: list.value.map((p): Candidate => ({ kind: 'pr', number: p.number, title: p.title, url: p.url, labels: [], draft: p.draft, ...(p.author ? { author: p.author } : {}), ...(p.updatedAt ? { updatedAt: p.updatedAt } : {}), ...(tracked(p.number) ? { workItemId: tracked(p.number)! } : {}) })) };
     } catch (e) { return { ok: false, error: `Could not list ${kind === 'issue' ? 'issues' : 'pull requests'}: ${(e as Error).message}` }; }
   });
+  ipcMain.handle(IPC.listBacklog, (_e, source: string) => listBacklog(String(source)));
   ipcMain.handle(IPC.startBuild, async (_e, workItemId: string, chosen?: string) => {
     const repos = Object.keys(getCtx().settings.repos);
     const repo = chosen ?? (repos.length === 1 ? repos[0] : undefined); // with one repository there is nothing to choose

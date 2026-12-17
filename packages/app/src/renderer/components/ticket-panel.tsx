@@ -2,17 +2,17 @@ import { useState } from 'react';
 import { GitPullRequest, Hammer, Square } from 'lucide-react';
 import { projectOfKey } from '@jidoka/core/ticket-keys';
 import { api } from '@/lib/api';
+import { GRADE_TONE } from '@/lib/attention';
 import { getPref, setPref } from '@/lib/prefs';
 import { ago } from '@/lib/utils';
 import type { WorkItemView } from '../../shared/api';
+import { Asks } from './asks';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Link } from './ui/link';
 import { SignIn } from './sign-in';
 import { Activity } from './active-run';
 import { Card, CardBody, CardHeader, CardTitle } from './ui/card';
-
-const GRADE_TONE = { ready: 'ok', needs_pass: 'primary', not_ready: 'bad' } as const;
 
 export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: () => void }) {
   const [busy, setBusy] = useState(false);
@@ -62,14 +62,7 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
                   {t.product && <Badge>{t.product.name}</Badge>}
                   {t.labels.map((l) => <Badge key={l} className="font-mono">{l}</Badge>)}
                 </div>
-                {a && a.asks.length > 0 ? (
-                  <div>
-                    <p className="text-sm font-medium">To make this ready</p>
-                    <ul className="mt-1 flex list-disc flex-col gap-1 pl-5 text-sm text-muted-foreground">
-                      {a.asks.map((k) => <li key={k.title}><span className="text-foreground">{k.title}.</span> {k.asks}{k.detail ? ` (${k.detail})` : ''}</li>)}
-                    </ul>
-                  </div>
-                ) : a?.readiness.grade ? <p className="text-sm text-muted-foreground">Nothing missing that the checks can see.</p> : null}
+                {a && <Asks audit={a} />}
                 <details className="text-sm">
                   <summary className="cursor-pointer text-muted-foreground">Description</summary>
                   <p className="mt-2 whitespace-pre-wrap text-muted-foreground">{t.description.trim() || '(no description)'}</p>

@@ -19,3 +19,4 @@ export const RUN_TONE: Record<RunStatus, 'ok' | 'live' | 'primary' | 'bad' | 'ne
 export const KIND_LABEL: Record<string, string> = {
   implement: 'Build', spike: 'Spike', refine: 'Refine', decompose: 'Decompose', review: 'Review', reply: 'Reply', fix_checks: 'Fix checks', address_comments: 'Address comments', resolve_conflicts: 'Resolve conflicts',
 };
+export const GRADE_TONE = { ready: 'ok', needs_pass: 'primary', not_ready: 'bad' } as const;
