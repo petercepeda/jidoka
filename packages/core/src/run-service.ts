@@ -119,6 +119,9 @@ export class RunService {
     return !!h;
   }
 
+  /** The app is closing. Nothing would record what a run does after that, and it would still be writing to its checkout. */
+  stopAll(): void { for (const h of this.handles.values()) h.stop(); }
+
   /** Reads the pull request, counts the facts, starts a read-only review run, and files its result as a draft. */
   async startReview(prRef: PullRequestRef, opts: { workItemId?: string } = {}): Promise<StartResult> {
     const { store, forge } = this.d;

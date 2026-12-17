@@ -1,4 +1,4 @@
-import { spawn as nodeSpawn } from 'node:child_process';
+import { spawn as nodeSpawn, spawnSync } from 'node:child_process';
 import type { Proc, Spawn } from './agent-cli.js';
 
 /** On Windows a command-line tool installed through npm is a .cmd shim, which needs a shell; arguments with spaces then need quoting. */
@@ -19,7 +19,12 @@ export const spawnProcess: Spawn = (bin, args, opts): Proc => {
   return {
     onStdout: (cb) => { child.stdout?.setEncoding('utf8'); child.stdout?.on('data', cb); },
     writeStdin: (t) => { child.stdin?.end(t); },
-    kill: () => { child.kill(); },
+    kill: () => {
+      // On Windows the child is the shell, and ending it leaves the agent itself running and still writing to the checkout. End the whole tree,
+      // and wait for it: when the app is closing, Windows would end a helper left running along with the app, before it had done anything.
+      if (!win || child.pid === undefined) { child.kill(); return; }
+      if (spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5_000 }).status !== 0) child.kill();
+    },
     exited: exited.then((r) => (spawnError ? { code: 127, signalled: false } : r)),
   };
 };
