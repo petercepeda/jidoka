@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { GitPullRequest, Hammer, Square } from 'lucide-react';
+import { projectOfKey } from '@jidoka/core/ticket-keys';
 import { api } from '@/lib/api';
+import { getPref, setPref } from '@/lib/prefs';
 import { ago } from '@/lib/utils';
 import type { WorkItemView } from '../../shared/api';
 import { Badge } from './ui/badge';
@@ -22,6 +24,13 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
   const buildRunning = view.builds.some((b) => b.status === 'running');
   const active = view.active;
   const opened = view.builds.find((b) => b.prUrl);
+  // A Jira ticket does not name a repository. The last one used for its project is offered; with none, nothing is guessed.
+  const repos = view.buildRepos?.options;
+  const prefKey = `buildRepo.${projectOfKey(view.row.ticketKey ?? '') ?? ''}`;
+  const [picked, setPicked] = useState<string>();
+  const usual = picked ?? view.buildRepos?.last ?? getPref(prefKey);
+  const repo = repos?.length === 1 ? repos[0] : usual && repos?.includes(usual) ? usual : undefined;
+  const build = () => { if (repo) setPref(prefKey, repo); void act(() => api.startBuild(view.row.id, repo)); };
 
   const act = async (fn: () => Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>) => {
     setBusy(true); setMsg(undefined);
@@ -40,7 +49,7 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
         <Card>
           <CardHeader>
             <CardTitle>Ticket</CardTitle>
-            {t.url && <span className="ml-auto text-xs"><Link href={t.url}>Open on GitHub</Link></span>}
+            {t.url && <span className="ml-auto text-xs"><Link href={t.url}>{view.buildRepos ? 'Open in Jira' : 'Open on GitHub'}</Link></span>}
           </CardHeader>
           <CardBody className="flex flex-col gap-3">
             {t.error ? <p role="alert" className="text-sm text-bad">{t.error}</p> : (
@@ -104,8 +113,17 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
                 {latest?.branch && <p className="text-xs text-muted-foreground">Branch <span className="font-mono">{latest.branch}</span> was left in your clone and is not reused.</p>}
                 {t && !t.error && (
                   <>
-                    <div><Button variant="primary" size="sm" disabled={busy} onClick={() => void act(() => api.startBuild(view.row.id))}><Hammer className="size-4" /> {latest ? 'Build again' : 'Build this ticket'}</Button></div>
-                    <p className="text-xs text-muted-foreground">Works in its own checkout on a new branch, then opens a draft pull request. Nothing is merged or marked ready for you.</p>
+                    {repos?.length === 0 && <p className="text-sm text-muted-foreground">Add the repository this ticket is about in Settings, then build it here.</p>}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {repos && repos.length > 1 && (
+                        <select aria-label="Repository to build in" value={repo ?? ''} onChange={(e) => setPicked(e.target.value)} className="h-8 max-w-64 rounded-lg border border-border bg-muted/50 px-2 text-sm focus-visible:outline-2 focus-visible:outline-primary">
+                          <option value="" disabled>Choose a repository</option>
+                          {repos.map((r) => <option key={r} value={r}>{r}</option>)}
+                        </select>
+                      )}
+                      <Button variant="primary" size="sm" disabled={busy || (!!repos && !repo)} onClick={build}><Hammer className="size-4" /> {latest ? 'Build again' : 'Build this ticket'}</Button>
+                    </div>
+                    <p className="text-xs text-muted-foreground">Works in its own checkout{repos?.length === 1 ? ` of ${repo}` : ''} on a new branch, then opens a draft pull request. Nothing is merged or marked ready for you.</p>
                   </>
                 )}
               </>

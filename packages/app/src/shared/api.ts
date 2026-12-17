@@ -24,8 +24,10 @@ export interface ThreadView { id: string; path?: string; line?: number; outdated
 export interface WorkItemView {
   row: InboxRow;
   reviews: ReviewDraftView[];
-  /** Present for work items that came from an issue. */
+  /** Present for work items that came from an issue or a Jira ticket. */
   ticket?: TicketView;
+  /** For a Jira ticket, which does not say where its code lives: the configured repositories, and the one it was last built in. */
+  buildRepos?: { options: string[]; last?: string };
   builds: BuildView[];
   /** Every run on this work item, newest first. Their logs are read one at a time, when opened. */
   history: HistoryRow[];
@@ -43,10 +45,13 @@ export interface WorkItemView {
 }
 /** What a run did, in the live card's words. No log kept, and a log that could not be read, are different answers. */
 export type RunLogView = { kind: 'found'; lines: string[]; /** Only the end of a long log was read. */ truncated: boolean } | { kind: 'absent' } | { kind: 'unavailable'; error?: string };
-/** One open issue or pull request on a configured repository, for choosing from a list. */
+/** One open issue or pull request on a configured repository, or one open ticket in the Jira project, for choosing from a list. */
 export interface Candidate {
-  kind: 'issue' | 'pr';
+  kind: 'issue' | 'pr' | 'ticket';
   number: number;
+  /** A Jira ticket's full key. */
+  key?: string;
+  status?: string;
   title: string;
   url: string;
   labels: string[];
@@ -75,14 +80,14 @@ export interface JidokaApi {
   discardDraft(draftId: string): Promise<void>;
   /** Rebuilds the sample data from scratch. Refuses if the store holds anything but sample data. */
   resetSampleData(): Promise<InboxRow[]>;
-  /** An issue URL files the issue as a work item. A pull request URL (or owner/repo#number) starts a read-only review. */
+  /** An issue URL, or a Jira key or address, files the ticket as a work item. A pull request URL (or owner/repo#number) starts a read-only review. */
   addLink(text: string): Promise<AddResult>;
-  /** Open issues or pull requests on one of the configured repositories. */
-  listCandidates(repo: string, kind: 'issue' | 'pr'): Promise<{ ok: true; items: Candidate[] } | { ok: false; error: string }>;
+  /** Open issues or pull requests on one of the configured repositories, or open tickets in the configured Jira project. */
+  listCandidates(source: string, kind: Candidate['kind']): Promise<{ ok: true; items: Candidate[]; /** There are more than were fetched. */ more?: boolean } | { ok: false; error: string }>;
   /** Adds one issue (files it) or pull request (starts a review) by number, on a configured repository. */
   addItem(repo: string, kind: 'issue' | 'pr', number: number): Promise<AddResult>;
-  /** Implements the work item's issue on its own branch and opens a draft pull request. */
-  startBuild(workItemId: string): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
+  /** Implements the work item's ticket on its own branch and opens a draft pull request. `repo` is for a Jira ticket, which does not name one. */
+  startBuild(workItemId: string, repo?: string): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
   /** For a build that finished and pushed but whose pull request did not open: tries opening it again, without rebuilding. */
   retryPullRequest(workItemId: string): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
   /** Reviews the pull request a build opened, on the same work item. */

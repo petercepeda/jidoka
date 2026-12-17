@@ -68,8 +68,8 @@ export function App() {
           <Button variant="outline" size="sm" onClick={() => { setShowAdd(true); setAddMsg(undefined); }}><GitPullRequest className="size-4" /> Add an issue or pull request</Button>
           {addMsg && <p role="status" className="mt-2 text-xs text-muted-foreground">{addMsg}</p>}
           {repoList.length > 1 && (
-            <select aria-label="Repository" value={activeRepo} onChange={(e) => changeRepo(e.target.value)} className="mt-2 h-8 w-full rounded-lg border border-border bg-muted/50 px-2 text-xs focus-visible:outline-2 focus-visible:outline-primary">
-              <option value="all">All repositories</option>
+            <select aria-label="Repository or project" value={activeRepo} onChange={(e) => changeRepo(e.target.value)} className="mt-2 h-8 w-full rounded-lg border border-border bg-muted/50 px-2 text-xs focus-visible:outline-2 focus-visible:outline-primary">
+              <option value="all">{repoList.every((r) => r.includes('/')) ? 'All repositories' : 'All repositories and projects'}</option>
               {repoList.map((r) => <option key={r} value={r}>{r}</option>)}
             </select>
           )}

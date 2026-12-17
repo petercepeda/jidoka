@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electro
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { activityLog, autoSendReplies, composition, readResolution, DEFAULT_SETTINGS, GRADE_LABELS, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseStream, SqliteStore, allowedModesFor, buildInbox, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, type JiraSettings, type Settings, type Store, TicketRouter } from '@jidoka/core';
+import { activityLog, autoSendReplies, composition, readResolution, DEFAULT_SETTINGS, GRADE_LABELS, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, buildInbox, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, type JiraSettings, type Settings, type Store, TicketRouter } from '@jidoka/core';
 import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, httpFetch, readTail, spawnProcess } from '@jidoka/adapters';
 import { IPC, type AddResult, type Candidate, type AuditView, type BuildView, type CheckoutCandidate, type JiraTokenState, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
 
@@ -101,7 +101,7 @@ async function ticketView(key: string, fresh = false): Promise<TicketView> {
   let view: TicketView;
   try {
     const t = await getCtx().tickets.getTicket(key);
-    if (!t) view = { key, title: key, description: '', labels: [], error: 'This issue was not found, or you no longer have access to it.' };
+    if (!t) view = { key, title: key, description: '', labels: [], error: 'This ticket was not found, or you no longer have access to it.' };
     else {
       const a = auditTicket(t, RUBRIC);
       const audit: AuditView = {
@@ -112,7 +112,7 @@ async function ticketView(key: string, fresh = false): Promise<TicketView> {
       view = { key, title: t.title, description: t.description, labels: t.labels, audit, ...(t.url ? { url: t.url } : {}) };
     }
   } catch (e) {
-    view = { key, title: key, description: '', labels: [], error: `Could not read the issue: ${(e as Error).message}` };
+    view = { key, title: key, description: '', labels: [], error: `Could not read the ticket: ${(e as Error).message}` };
     return view; // not cached: the next look should try again
   }
   ticketCache.set(key, { at: Date.now(), view });
@@ -132,6 +132,8 @@ async function workItem(id: string): Promise<WorkItemView | undefined> {
   }));
   const live = st.runsForWorkItem(id).filter((r) => r.status === 'running').pop();
   const ticket = item?.ticket && isIssueItem(item) ? await ticketView(item.ticket.key) : undefined;
+  const lastRepo = builds.length ? st.runsForWorkItem(id).filter((r) => r.kind === 'implement' && r.repo).pop()?.repo : undefined;
+  const buildRepos = item?.ticket?.provider === 'jira' ? { options: Object.keys(getCtx().settings.repos).sort(), ...(lastRepo ? { last: lastRepo } : {}) } : undefined;
   const pr = getCtx().service.prRef(id);
   const lastAddress = st.runsForWorkItem(id).filter((r) => r.kind === 'address_comments').pop();
   const addressNote = lastAddress && lastAddress.status !== 'running' && lastAddress.status !== 'stopped'
@@ -142,7 +144,7 @@ async function workItem(id: string): Promise<WorkItemView | undefined> {
   const resolveNote = lastResolve && lastResolve.status !== 'running' && !resolution
     ? (lastResolve.status === 'complete' ? lastResolve.findings?.trim() : lastResolve.status === 'stopped' ? undefined : `The run ${lastResolve.status}${lastResolve.findings?.trim() ? `: ${lastResolve.findings.trim()}` : '.'}`) || undefined
     : undefined;
-  return { row, reviews: reviewDraftViews(st.draftsForWorkItem(id)), replies: replyDraftViews(st.draftsForWorkItem(id)), builds, history: runHistory(st.runsForWorkItem(id)), ...(pr ? { prUrl: pr.url } : {}), ...(addressNote ? { addressNote } : {}), ...(resolution && lastResolve?.finishedAt ? { resolution: { at: lastResolve.finishedAt, result: resolution } } : {}), ...(resolveNote ? { resolveNote } : {}), ...(live ? { active: { runId: live.id, kind: live.kind, startedAt: live.startedAt } } : {}), ...(ticket ? { ticket } : {}) };
+  return { row, reviews: reviewDraftViews(st.draftsForWorkItem(id)), replies: replyDraftViews(st.draftsForWorkItem(id)), builds, history: runHistory(st.runsForWorkItem(id)), ...(pr ? { prUrl: pr.url } : {}), ...(addressNote ? { addressNote } : {}), ...(resolution && lastResolve?.finishedAt ? { resolution: { at: lastResolve.finishedAt, result: resolution } } : {}), ...(resolveNote ? { resolveNote } : {}), ...(live ? { active: { runId: live.id, kind: live.kind, startedAt: live.startedAt } } : {}), ...(ticket ? { ticket } : {}), ...(buildRepos ? { buildRepos } : {}) };
 }
 
 /**
@@ -173,17 +175,22 @@ async function testClaude(name: string): Promise<{ ok: boolean; detail: string }
   return { ok: false, detail: /authenticat|401|oauth|login|sign.?in/i.test(why) ? `Starts, but is not signed in (${why.slice(0, 120)}).` : `Starts, but did not answer: ${why.slice(0, 160)}` };
 }
 
-/** One place turns an issue address into a work item and a pull request address into a review. */
+/** One place turns an issue or ticket address into a work item and a pull request address into a review. */
 async function addByText(text: string): Promise<AddResult> {
   const issue = parseIssueRef(text);
-  if (issue) {
-    const r = await getCtx().service.importIssue(issue);
+  const page = parseJiraUrl(text);
+  const site = getCtx().settings.jira?.baseUrl;
+  // Keys repeat between sites, so the same key on another site would be a different ticket.
+  if (page && site && page.site !== site) return { ok: false, error: `That ticket is on ${new URL(page.site).host}, but Settings has ${new URL(site).host}.` };
+  const jiraKey = page?.key ?? parseJiraKey(text);
+  if (issue || jiraKey) {
+    const r = issue ? await getCtx().service.importIssue(issue) : await getCtx().service.importTicket({ provider: 'jira', key: jiraKey! });
     if (!r.ok) return { ok: false, error: r.error };
     for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.changed);
-    return { ok: true, kind: 'issue', workItemId: r.workItemId, notes: r.existed ? ['That issue was already in your inbox.'] : [] };
+    return { ok: true, kind: 'issue', workItemId: r.workItemId, notes: r.existed ? ['That ticket was already in your inbox.'] : [] };
   }
   const ref = parsePullRequestRef(text);
-  if (!ref) return { ok: false, error: 'Paste a GitHub issue URL, a pull request URL, or owner/repo#number for a pull request.' };
+  if (!ref) return { ok: false, error: 'Paste a GitHub issue URL, a Jira key or URL, a pull request URL, or owner/repo#number for a pull request.' };
   const r = await getCtx().service.startReview(ref);
   return r.ok ? { ok: true, kind: 'review', workItemId: r.workItemId, notes: r.notes } : { ok: false, error: r.error };
 }
@@ -212,8 +219,21 @@ app.whenReady().then(() => {
     if (!Object.hasOwn(getCtx().settings.repos, String(repo)) || !Number.isInteger(number) || number < 1) return { ok: false, error: 'Choose one of your configured repositories and an issue or pull request number.' } satisfies AddResult;
     return addByText(`https://github.com/${repo}/${kind === 'issue' ? 'issues' : 'pull'}/${number}`);
   });
-  ipcMain.handle(IPC.listCandidates, async (_e, repo: string, kind: 'issue' | 'pr') => {
+  ipcMain.handle(IPC.listCandidates, async (_e, repo: string, kind: Candidate['kind']) => {
     const c = getCtx();
+    if (kind === 'ticket') {
+      const project = c.settings.jira?.projectKey;
+      if (!project || project !== repo) return { ok: false, error: 'Choose a Jira project in Settings first.' };
+      try {
+        // Epics hold work, they are not work themselves (G8). Left out here, because a query naming a type the site lacks fails.
+        const all = await c.tickets.searchBacklog({ project, limit: 100 });
+        const { kept } = skipContainers(all);
+        return { ok: true, more: all.length >= 100, items: kept.map((t): Candidate => {
+          const known = getStore().findWorkItemByTicket('jira', t.key)?.id;
+          return { kind: 'ticket', key: t.key, number: Number(t.key.split('-').pop()), title: t.title, url: t.url ?? '', labels: t.labels, ...(t.status ? { status: t.status } : {}), ...(t.assignee ? { author: t.assignee } : {}), ...(known ? { workItemId: known } : {}) };
+        }) };
+      } catch (e) { return { ok: false, error: `Could not list tickets: ${(e as Error).message}` }; }
+    }
     if (!Object.hasOwn(c.settings.repos, String(repo))) return { ok: false, error: `${repo} is not one of your repositories. Add it in Settings.` };
     const st = getStore();
     const tracked = (n: number) => st.findWorkItemByTicket('github', `${repo}#${n}`)?.id;
@@ -228,8 +248,11 @@ app.whenReady().then(() => {
       return { ok: true, items: list.value.map((p): Candidate => ({ kind: 'pr', number: p.number, title: p.title, url: p.url, labels: [], draft: p.draft, ...(p.author ? { author: p.author } : {}), ...(p.updatedAt ? { updatedAt: p.updatedAt } : {}), ...(tracked(p.number) ? { workItemId: tracked(p.number)! } : {}) })) };
     } catch (e) { return { ok: false, error: `Could not list ${kind === 'issue' ? 'issues' : 'pull requests'}: ${(e as Error).message}` }; }
   });
-  ipcMain.handle(IPC.startBuild, async (_e, workItemId: string) => {
-    const r = await getCtx().service.startBuild(String(workItemId));
+  ipcMain.handle(IPC.startBuild, async (_e, workItemId: string, chosen?: string) => {
+    const repos = Object.keys(getCtx().settings.repos);
+    const repo = chosen ?? (repos.length === 1 ? repos[0] : undefined); // with one repository there is nothing to choose
+    if (repo !== undefined && !repos.includes(String(repo))) return { ok: false, error: `${String(repo)} is not one of your repositories. Add it in Settings.` };
+    const r = await getCtx().service.startBuild(String(workItemId), repo ? { repo } : {});
     return r.ok ? { ok: true, notes: r.notes } : { ok: false, error: r.error };
   });
   ipcMain.handle(IPC.retryPr, async (_e, workItemId: string) => {
