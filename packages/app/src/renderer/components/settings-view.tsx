@@ -1,24 +1,32 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CircleAlert, CircleCheck, FolderOpen, Plus, Trash2 } from 'lucide-react';
-import { type Settings } from '@jidoka/core/settings';
+import { type JiraSettings, type Settings } from '@jidoka/core/settings';
+import { jiraSite } from '@jidoka/core/ticket-keys';
 import { DEFAULT_DISCLOSURE } from '@jidoka/core/prompts';
 import type { PermissionMode } from '@jidoka/core';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
-import type { CheckoutCandidate, CleanupResult } from '../../shared/api';
+import type { CheckoutCandidate, CleanupResult, JiraTokenState } from '../../shared/api';
 import { Button } from './ui/button';
 import { SignIn } from './sign-in';
 import { Card, CardBody, CardHeader, CardTitle } from './ui/card';
 
 const input = 'h-9 w-full rounded-lg border border-border bg-muted/50 px-3 text-sm focus-visible:outline-2 focus-visible:outline-primary';
 type Row = { repo: string; path: string; check?: { exists: boolean; isGitRepo: boolean } };
-type Form = { rows: Row[]; workRoot: string; claudePath: string; ghPath: string; maxPermission: PermissionMode; disclosure: string };
+type Form = { rows: Row[]; workRoot: string; claudePath: string; ghPath: string; maxPermission: PermissionMode; disclosure: string; jiraUrl: string; jiraEmail: string; jiraProject: string; jiraEstimate: string; /** Only what was just typed. The saved token never comes back to the page. */ jiraToken: string };
 
 const toForm = (s: Settings): Form => ({
   rows: Object.entries(s.repos).map(([repo, path]) => ({ repo, path })),
   workRoot: s.workRoot ?? '', claudePath: s.claudePath ?? '', ghPath: s.ghPath ?? '', maxPermission: s.maxPermission, disclosure: s.disclosure ?? '',
+  jiraUrl: s.jira?.baseUrl ?? '', jiraEmail: s.jira?.email ?? '', jiraProject: s.jira?.projectKey ?? '', jiraEstimate: s.jira?.estimateField ?? '', jiraToken: '',
 });
 const comparable = (f: Form) => JSON.stringify({ ...f, rows: f.rows.map(({ repo, path }) => ({ repo: repo.trim(), path: path.trim() })) });
+
+function toJira(f: Form): JiraSettings | undefined {
+  const url = f.jiraUrl.trim(), email = f.jiraEmail.trim(), projectKey = f.jiraProject.trim().toUpperCase(), estimateField = f.jiraEstimate.trim();
+  if (!url && !email && !projectKey && !estimateField && !f.jiraToken.trim()) return undefined;
+  return { baseUrl: jiraSite(url) ?? url, email, ...(projectKey ? { projectKey } : {}), ...(estimateField ? { estimateField } : {}) };
+}
 
 function toSettings(f: Form): { settings?: Settings; problems: string[] } {
   const problems: string[] = [];
@@ -36,6 +44,8 @@ function toSettings(f: Form): { settings?: Settings; problems: string[] } {
   if (f.claudePath.trim()) s.claudePath = f.claudePath.trim();
   if (f.ghPath.trim()) s.ghPath = f.ghPath.trim();
   if (f.disclosure.trim()) s.disclosure = f.disclosure.trim();
+  const jira = toJira(f);
+  if (jira) s.jira = jira;
   return { settings: s, problems };
 }
 
@@ -156,13 +166,14 @@ export function SettingsView() {
   const [problems, setProblems] = useState<string[]>([]);
   const [note, setNote] = useState<string>();
   const [saving, setSaving] = useState(false);
+  const [jiraToken, setJiraToken] = useState<JiraTokenState>('none');
   const [tools, setTools] = useState<Record<string, { busy?: boolean; ok?: boolean; detail?: string }>>({});
 
   useEffect(() => {
-    void api.getSettings().then(async ({ settings, problems }) => {
+    void api.getSettings().then(async ({ settings, problems, jiraToken }) => {
       const f = toForm(settings);
       f.rows = await Promise.all(f.rows.map(async (r) => ({ ...r, check: await api.checkPath(r.path) })));
-      setSaved(f); setForm(f); setLoadNote(problems);
+      setSaved(f); setForm(f); setLoadNote(problems); setJiraToken(jiraToken);
     });
   }, []);
 
@@ -179,13 +190,23 @@ export function SettingsView() {
     const r = await api.testTool(tool, bin);
     setTools((t) => ({ ...t, [tool]: { ok: r.ok, detail: r.detail } }));
   };
+  const testJira = async () => {
+    const jira = toJira(form);
+    if (!jira) return;
+    setTools((t) => ({ ...t, jira: { busy: true } }));
+    const r = await api.testJira(jira, form.jiraToken.trim() || undefined);
+    setTools((t) => ({ ...t, jira: { ok: r.ok, detail: r.detail } }));
+  };
+  // The saved token belongs to the saved site, so a new address needs a new token.
+  const tokenKept = jiraToken === 'saved' && toJira(form)?.baseUrl === saved.jiraUrl;
   const save = async () => {
     const { settings, problems: local } = toSettings(form);
     if (!settings) { setProblems(local); return; }
     setSaving(true);
     try {
-      const r = await api.saveSettings(settings);
-      if (r.ok) { setProblems([]); setSaved(form); setNote(r.note ?? 'Saved.'); } else setProblems(r.problems);
+      const r = await api.saveSettings(settings, form.jiraToken.trim() || undefined);
+      const kept: Form = { ...form, jiraUrl: settings.jira?.baseUrl ?? '', jiraProject: settings.jira?.projectKey ?? '', jiraToken: '' };
+      if (r.ok) { setProblems([]); setForm(kept); setSaved(kept); setJiraToken(r.jiraToken); setNote(r.note ?? 'Saved.'); } else setProblems(r.problems);
     } finally { setSaving(false); }
   };
 
@@ -239,6 +260,35 @@ export function SettingsView() {
         <CardBody className="flex flex-col gap-4">
           {toolRow('claude', 'Agent program', form.claudePath, 'claude', 'Leave empty to use "claude" from your PATH. Test checks it runs.', 'claudePath')}
           {toolRow('gh', 'GitHub CLI', form.ghPath, 'gh', 'Leave empty to use "gh" from your PATH. Test checks that you are logged in.', 'ghPath')}
+        </CardBody>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle>Jira</CardTitle></CardHeader>
+        <CardBody className="flex flex-col gap-4">
+          <p className="text-sm text-muted-foreground">Optional. Read tickets from Jira Cloud next to your GitHub issues. Jidoka only reads them. Clear every field and save to disconnect.</p>
+          <Field label="Site">
+            <input className={input} value={form.jiraUrl} placeholder="https://example.atlassian.net" onChange={(e) => set({ jiraUrl: e.target.value })} />
+          </Field>
+          <Field label="Email">
+            <input className={input} type="email" value={form.jiraEmail} placeholder="The email you sign in to Jira with" onChange={(e) => set({ jiraEmail: e.target.value })} />
+          </Field>
+          <Field label="API token" hint="Encrypted by your operating system and kept only on this computer. Create one in your Atlassian account, under Security.">
+            <input className={input} type="password" autoComplete="off" spellCheck={false} value={form.jiraToken} placeholder={tokenKept ? 'Saved. Leave empty to keep it.' : 'Paste a token'} onChange={(e) => set({ jiraToken: e.target.value })} />
+            {jiraToken === 'unreadable' && !form.jiraToken && <span className="text-xs text-bad">The saved token could not be read on this computer. Paste it again.</span>}
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Project key" hint="Its open tickets are listed when you add work.">
+              <input className={input} value={form.jiraProject} placeholder="DEMO" onChange={(e) => set({ jiraProject: e.target.value })} />
+            </Field>
+            <Field label="Estimate field" hint="Optional. Without it, estimates are not checked.">
+              <input className={input} value={form.jiraEstimate} placeholder="customfield_10016" onChange={(e) => set({ jiraEstimate: e.target.value })} />
+            </Field>
+          </div>
+          <div className="flex items-center gap-3">
+            <Button onClick={() => void testJira()} disabled={tools.jira?.busy || !toJira(form)}>{tools.jira?.busy ? 'Testing…' : 'Test connection'}</Button>
+            {tools.jira?.detail && <span role="status" className={cn('text-xs', tools.jira.ok ? 'text-ok' : 'text-bad')}>{tools.jira.ok ? '✓ ' : '✗ '}{tools.jira.detail}</span>}
+          </div>
         </CardBody>
       </Card>
 

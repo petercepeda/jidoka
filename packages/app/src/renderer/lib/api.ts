@@ -41,11 +41,12 @@ function browserDemo(): JidokaApi {
       if (run) run.openedAt = new Date().toISOString();
       return { kind: 'absent' };
     },
-    getSettings: async () => ({ settings: demoSettings, problems: [] }),
-    saveSettings: async (next) => { demoSettings = next; return { ok: true }; },
+    getSettings: async () => ({ settings: demoSettings, problems: [], jiraToken: 'none' }),
+    saveSettings: async (next) => { demoSettings = next; return { ok: true, jiraToken: 'none' }; },
     pickFolder: async () => undefined,
     checkPath: async (p) => ({ exists: !!p, isGitRepo: !!p }),
     testTool: async (tool) => ({ ok: true, detail: `${tool} (demo mode)` }),
+    testJira: async () => ({ ok: false, detail: 'Demo mode: not connected to Jira.' }),
     signIn: async () => ({ ok: false, detail: 'Demo mode: sign-in is only available in the app.' }),
     onChange: () => () => {},
     listCleanupCandidates: async () => ({ ok: true, candidates: [] }),

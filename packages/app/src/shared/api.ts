@@ -1,5 +1,5 @@
 import type { InboxRow } from '@jidoka/core/inbox';
-import type { Settings } from '@jidoka/core/settings';
+import type { JiraSettings, Settings } from '@jidoka/core/settings';
 import type { ReviewDraftContent, ReviewDraftView, SendReviewResult } from '@jidoka/core/review';
 import type { ReplyDraftContent, ReplyDraftView, SendRepliesResult } from '@jidoka/core/replies';
 import type { Composition } from '@jidoka/core/composition';
@@ -61,6 +61,9 @@ export type AddResult = { ok: true; kind: 'issue' | 'review'; workItemId?: strin
 import type { CheckoutCandidate, CleanupResult } from '@jidoka/adapters';
 export type { CheckoutCandidate, CleanupResult };
 
+/** Whether an API token is kept for the configured Jira site. The page learns only this, never the token. */
+export type JiraTokenState = 'saved' | 'none' | 'unreadable';
+
 /** The only surface the page can reach. Everything crosses as plain data (design I3). */
 export interface JidokaApi {
   inbox(): Promise<InboxRow[]>;
@@ -100,13 +103,16 @@ export interface JidokaApi {
   runActivity(runId: string): Promise<{ line?: string; steps: number }>;
   /** Reads one run's log. Opening a finished run also records that the person has seen it, so a failure stops asking for attention. */
   openRun(runId: string): Promise<RunLogView>;
-  getSettings(): Promise<{ settings: Settings; problems: string[] }>;
-  saveSettings(s: Settings): Promise<{ ok: true; note?: string } | { ok: false; problems: string[] }>;
+  getSettings(): Promise<{ settings: Settings; problems: string[]; jiraToken: JiraTokenState }>;
+  /** `jiraToken` is a newly typed token, encrypted apart from the settings. Left out, the saved one is kept. Saving without a Jira section forgets it. */
+  saveSettings(s: Settings, jiraToken?: string): Promise<{ ok: true; note?: string; jiraToken: JiraTokenState } | { ok: false; problems: string[] }>;
   /** Native folder picker. Undefined when cancelled. */
   pickFolder(title: string): Promise<string | undefined>;
   checkPath(p: string): Promise<{ exists: boolean; isGitRepo: boolean }>;
   /** Runs the tool's own version or login check, so a wrong path is found before a run fails. */
   testTool(tool: 'claude' | 'gh', bin: string): Promise<{ ok: boolean; detail: string }>;
+  /** Signs in to Jira with what is typed. Without a token, the saved one is used, and only for the site it was saved for. */
+  testJira(jira: JiraSettings, token?: string): Promise<{ ok: boolean; detail: string }>;
   /** Opens a terminal window running the agent program's own sign-in. This app never sees the credential. */
   signIn(bin: string): Promise<{ ok: boolean; detail: string }>;
   /** Lists run checkouts that are safe to remove (PR merged/closed or run finished >7 days ago). */
@@ -117,4 +123,4 @@ export interface JidokaApi {
   onChange(cb: () => void): () => void;
 }
 
-export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', prStatus: 'jidoka:pr-status', resolveConflicts: 'jidoka:resolve-conflicts', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', openRun: 'jidoka:open-run', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;
+export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', prStatus: 'jidoka:pr-status', resolveConflicts: 'jidoka:resolve-conflicts', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', openRun: 'jidoka:open-run', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', testJira: 'jidoka:test-jira', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;

@@ -1,10 +1,10 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { activityLog, autoSendReplies, composition, readResolution, DEFAULT_SETTINGS, GRADE_LABELS, RunService, auditTicket, buildRubric, isIssueItem, latestActivity, parseIssueRef, parseStream, SqliteStore, allowedModesFor, buildInbox, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, type Settings, type Store } from '@jidoka/core';
-import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, execCommand, readTail, spawnProcess } from '@jidoka/adapters';
-import { IPC, type AddResult, type Candidate, type AuditView, type BuildView, type CheckoutCandidate, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
+import { activityLog, autoSendReplies, composition, readResolution, DEFAULT_SETTINGS, GRADE_LABELS, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseStream, SqliteStore, allowedModesFor, buildInbox, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, type JiraSettings, type Settings, type Store, TicketRouter } from '@jidoka/core';
+import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, httpFetch, readTail, spawnProcess } from '@jidoka/adapters';
+import { IPC, type AddResult, type Candidate, type AuditView, type BuildView, type CheckoutCandidate, type JiraTokenState, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
 
 // One process owns the store and background work (A6).
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -33,7 +33,30 @@ function writeSettings(s: Settings) {
   fs.renameSync(tmp, settingsPath());
 }
 
-interface Ctx { settings: Settings; forge: GitHubForge; tickets: GitHubIssues; service: RunService }
+/** The Jira token, encrypted by the operating system. On Linux without a keyring Electron only obscures it, which does not count. */
+const jiraToken = () => new TokenStore(path.join(app.getPath('userData'), 'jira-token.bin'), {
+  isEncryptionAvailable: () => safeStorage.isEncryptionAvailable() && !(process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text'),
+  encryptString: (s) => safeStorage.encryptString(s),
+  decryptString: (b) => safeStorage.decryptString(b),
+});
+const jiraTokenState = (s: Settings): JiraTokenState => {
+  const t = s.jira ? jiraToken().read(s.jira.baseUrl) : undefined;
+  return t?.kind === 'found' ? 'saved' : t?.kind === 'unavailable' ? 'unreadable' : 'none';
+};
+
+/** Jira, when it is fully set up. Otherwise why not, so a Jira ticket says that instead of "not found". */
+function connectJira(j: JiraSettings | undefined, typedToken?: string): { jira: JiraTickets } | { jiraMissing: string } {
+  if (!j) return { jiraMissing: 'Jira is not set up. Add it in Settings.' };
+  const bad = jiraProblems(j);
+  if (bad.length) return { jiraMissing: bad.join(' ') };
+  const saved = typedToken ? undefined : jiraToken().read(j.baseUrl);
+  if (saved?.kind === 'unavailable') return { jiraMissing: saved.error ?? 'The saved Jira token could not be read.' };
+  const token = typedToken ?? (saved?.kind === 'found' ? saved.value : undefined);
+  if (!token) return { jiraMissing: `There is no API token for ${new URL(j.baseUrl).host}. Add it in Settings.` };
+  return { jira: new JiraTickets({ baseUrl: j.baseUrl, email: j.email, token, fetch: httpFetch(), ...(j.estimateField ? { estimateField: j.estimateField } : {}) }) };
+}
+
+interface Ctx { settings: Settings; forge: GitHubForge; github: GitHubIssues; tickets: TicketRouter; service: RunService }
 let ctx: Ctx | undefined;
 let dirty = true;
 const isWin = process.platform === 'win32';
@@ -46,7 +69,9 @@ function getCtx(): Ctx {
   // gh is a real program on Windows, so it needs no shell; only a .cmd or .bat shim does.
   const gh = execCommand(settings.ghPath ?? 'gh', 30_000, { shell: isWin && /\.(cmd|bat)$/i.test(settings.ghPath ?? '') });
   const forge = new GitHubForge(gh);
-  const tickets = new GitHubIssues(gh);
+  const github = new GitHubIssues(gh);
+  const tickets = new TicketRouter({ github, ...connectJira(settings.jira) });
+  ticketCache.clear(); // a ticket read through the old connection says nothing about the new one
   const service = new RunService({
     store: getStore(),
     runner: new CliAgentRunner(settings.claudePath ?? 'claude', spawnProcess, { append: (p, t) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.appendFileSync(p, t); } }),
@@ -61,7 +86,7 @@ function getCtx(): Ctx {
     onChange: () => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.changed); },
   });
   service.settleOrphans((p) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : undefined)); // A4
-  ctx = { settings, forge, tickets, service };
+  ctx = { settings, forge, github, tickets, service };
   dirty = false;
   return ctx;
 }
@@ -194,7 +219,7 @@ app.whenReady().then(() => {
     const tracked = (n: number) => st.findWorkItemByTicket('github', `${repo}#${n}`)?.id;
     try {
       if (kind === 'issue') {
-        const list = await c.tickets.listOpenIssues(repo);
+        const list = await c.github.listOpenIssues(repo);
         return { ok: true, items: list.map((i): Candidate => ({ kind: 'issue', ...i, ...(tracked(i.number) ? { workItemId: tracked(i.number)! } : {}) })) };
       }
       const list = await c.forge.listOpenPullRequests(repo);
@@ -268,16 +293,27 @@ app.whenReady().then(() => {
     if (run.status !== 'running') st.updateRun(run.id, { openedAt: new Date().toISOString() });
     return tail.kind === 'found' ? { kind: 'found', lines: activityLog(parseStream(tail.value.text)).lines, truncated: tail.value.truncated } : tail;
   });
-  ipcMain.handle(IPC.getSettings, () => loadSettings());
-  ipcMain.handle(IPC.saveSettings, (_e, next: Settings) => {
+  ipcMain.handle(IPC.getSettings, () => { const l = loadSettings(); return { ...l, jiraToken: jiraTokenState(l.settings) }; });
+  ipcMain.handle(IPC.saveSettings, (_e, next: Settings, typedToken?: string) => {
     const { settings } = normalizeSettings(next);
     const problems = validateSettings(settings);
     if (problems.length) return { ok: false, problems };
+    const token = typeof typedToken === 'string' ? typedToken.trim() : '';
+    if (settings.jira && token) {
+      const r = jiraToken().save(settings.jira.baseUrl, token);
+      if (!r.ok) return { ok: false, problems: [r.error] };
+    }
     writeSettings(settings);
+    if (!settings.jira) jiraToken().clear(); // no connection left to use it with
+    const tokenState = jiraTokenState(settings);
     dirty = true;
     const busy = !!ctx?.service.busy();
     if (!busy) getCtx();
-    return { ok: true, note: busy ? 'Saved. A run is in progress, so the new settings apply to the next run after it finishes.' : undefined };
+    const note = [
+      busy ? 'Saved. A run is in progress, so the new settings apply to the next run after it finishes.' : '',
+      settings.jira && tokenState !== 'saved' ? `${busy ? '' : 'Saved. '}Jira still needs an API token.` : '',
+    ].filter(Boolean).join(' ');
+    return { ok: true, jiraToken: tokenState, ...(note ? { note } : {}) };
   });
   ipcMain.handle(IPC.pickFolder, async (e, title: string) => {
     const win = BrowserWindow.fromWebContents(e.sender);
@@ -294,6 +330,11 @@ app.whenReady().then(() => {
       return r.code === 0 ? { ok: true, detail } : { ok: false, detail: detail || `Could not run "${name}". Is it installed and on your PATH?` };
     }
     return testClaude(name);
+  });
+  ipcMain.handle(IPC.testJira, async (_e, jira: JiraSettings, typedToken?: string) => {
+    const j = normalizeSettings({ jira }).settings.jira;
+    const c = connectJira(j, typeof typedToken === 'string' && typedToken.trim() ? typedToken.trim() : undefined);
+    return 'jira' in c ? c.jira.checkConnection(j?.projectKey) : { ok: false, detail: c.jiraMissing };
   });
   ipcMain.handle(IPC.signIn, (_e, bin: string) => openSignInTerminal(String(bin ?? '').trim() || getCtx().settings.claudePath || 'claude'));
   ipcMain.handle(IPC.listCleanupCandidates, async () => {
