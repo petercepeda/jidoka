@@ -102,11 +102,20 @@ export class GitHubIssues implements TicketProvider {
   async listSubtaskTitles(key: string): Promise<string[]> {
     const k = split(key);
     if (!k) return [];
-    const r = await this.gh(['issue', 'list', '--repo', k.repo, '--state', 'all', '--limit', '100', '--search', `"Part of #${k.number}" in:body`, '--json', 'title,body']);
-    if (r.code !== 0) throw new Error(r.stderr.trim().slice(0, 300) || 'gh failed'); // a failed lookup must not look like "none yet" (H3)
+    const list = ['issue', 'list', '--repo', k.repo, '--state', 'all', '--limit', '100', '--json', 'title,body'];
     const marker = new RegExp(`Part of #${k.number}(?!\\d)`);
-    return (JSON.parse(r.stdout) as { title: string; body?: string | null }[]).filter((i) => marker.test(i.body ?? '')).map((i) => i.title);
+    const titles = new Set<string>();
+    // Search finds old ones but takes a while to learn of a new one; the plain list has the newest at once. With search
+    // alone, trying again right after a failure would create the same issues twice.
+    for (const args of [[...list, '--search', `"Part of #${k.number}" in:body`], list]) {
+      const r = await this.gh(args);
+      if (r.code !== 0) throw new Error(r.stderr.trim().slice(0, 300) || 'gh failed'); // a failed lookup must not look like "none yet" (H3)
+      for (const i of JSON.parse(r.stdout) as { title: string; body?: string | null }[]) if (marker.test(i.body ?? '')) titles.add(i.title);
+    }
+    return [...titles];
   }
+
+  async whyNoSubtasks(): Promise<string | undefined> { return undefined; }
 
   async createSubtask(parentKey: string, title: string, markdown: string): Promise<WriteResult> {
     const k = split(parentKey);

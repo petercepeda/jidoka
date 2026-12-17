@@ -2,9 +2,10 @@ import type { TicketProvider } from './tickets.js';
 
 export interface SubtaskItem { title: string; markdown: string }
 export interface SubtaskPlan { toCreate: SubtaskItem[]; skipped: string[]; deferred: SubtaskItem[] }
-export interface SubtaskOutcome { created: string[]; skipped: string[]; deferred: string[]; failed?: { title: string; error: string } }
+export interface SubtaskOutcome { created: string[]; skipped: string[]; deferred: string[]; failed?: { title: string; error: string; /** The answer was lost, so it may exist all the same. */ unsure?: true } }
 
 const norm = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
+export const sameTitle = (a: string, b: string): boolean => norm(a) === norm(b);
 
 /** What would be created, skipped (already exists) or held back by the cap, for the review step (H1, H3). */
 export function planSubtasks(existing: string[], items: SubtaskItem[], cap = 10): SubtaskPlan {
@@ -20,13 +21,16 @@ export function planSubtasks(existing: string[], items: SubtaskItem[], cap = 10)
 }
 
 /** One at a time; stops at the first failure and reports exactly what exists; never deletes (H3). */
-export async function createSubtasks(provider: TicketProvider, parentKey: string, items: SubtaskItem[], cap = 10): Promise<SubtaskOutcome> {
+export async function createSubtasks(provider: Pick<TicketProvider, 'listSubtaskTitles' | 'createSubtask'>, parentKey: string, items: SubtaskItem[], cap = 10, onCreated?: (title: string, id?: string) => void): Promise<SubtaskOutcome> {
   const plan = planSubtasks(await provider.listSubtaskTitles(parentKey), items, cap);
   const out: SubtaskOutcome = { created: [], skipped: plan.skipped, deferred: plan.deferred.map((d) => d.title) };
   for (const it of plan.toCreate) {
-    const r = await provider.createSubtask(parentKey, it.title, it.markdown);
+    let r;
+    try { r = await provider.createSubtask(parentKey, it.title, it.markdown); }
+    catch (e) { out.failed = { title: it.title, error: (e as Error).message, unsure: true }; break; }
     if (!r.ok) { out.failed = { title: it.title, error: r.error }; break; }
     out.created.push(it.title);
+    onCreated?.(it.title, r.id);
   }
   return out;
 }

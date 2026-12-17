@@ -27,6 +27,7 @@
     "./scoring": "./src/scoring/audit.ts",
     "./plan": "./src/plan.ts",
     "./check-fixes": "./src/check-fixes.ts",
-    "./refinement": "./src/refinement.ts"
+    "./refinement": "./src/refinement.ts",
+    "./split": "./src/split.ts"
   }
 }

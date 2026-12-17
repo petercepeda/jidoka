@@ -193,19 +193,37 @@ export class JiraTickets implements TicketProvider {
     return (r.json?.fields?.subtasks ?? []).map((s: any) => String(s.fields?.summary ?? ''));
   }
 
-  /** Looks up the project's subtask type by capability, since sites name it differently (H3). */
+  /**
+   * The type a child of this ticket gets: the project's subtask type, found by capability since sites name it
+   * differently (H3). Jira takes subtasks only under ordinary tickets. What goes under an epic is a story or a task, and
+   * which of them is the team's to decide, so an epic is refused.
+   */
+  private async subtaskType(parentKey: string): Promise<{ project: string; typeId: string } | { no: string } | { failed: { status: number; text: string } }> {
+    const parent = await this.call('GET', `/rest/api/3/issue/${encodeURIComponent(parentKey)}?fields=project,issuetype`);
+    if (parent.status < 200 || parent.status >= 300) return { failed: parent };
+    const own = parent.json?.fields?.issuetype;
+    if (own?.subtask) return { no: `${parentKey} is itself a subtask, and subtasks cannot have subtasks.` };
+    if (own?.hierarchyLevel > 0) return { no: `${parentKey} is above ordinary tickets (${own.name ?? 'an epic'}), and Jira does not allow subtasks directly under it. Split one of the tickets inside it instead.` };
+    const project = parent.json?.fields?.project?.key;
+    const proj = await this.call('GET', `/rest/api/3/project/${encodeURIComponent(project)}`);
+    if (proj.status < 200 || proj.status >= 300) return { failed: proj };
+    const type = (proj.json?.issueTypes ?? []).find((t: any) => t.subtask);
+    return type ? { project, typeId: type.id } : { no: `Project ${project} has no subtask issue type.` };
+  }
+
+  async whyNoSubtasks(key: string): Promise<string | undefined> {
+    const t = await this.subtaskType(key);
+    if ('failed' in t) throw new JiraError(t.failed.status, `Jira ${t.failed.status}: ${t.failed.text}`);
+    return 'no' in t ? t.no : undefined;
+  }
+
   async createSubtask(parentKey: string, title: string, markdown: string): Promise<WriteResult> {
     const c = this.safe(markdown);
     if ('error' in c) return { ok: false, error: c.error };
-    const parent = await this.call('GET', `/rest/api/3/issue/${encodeURIComponent(parentKey)}?fields=project,issuetype`);
-    if (parent.status < 200 || parent.status >= 300) return this.fail(parent);
-    if (parent.json?.fields?.issuetype?.subtask) return { ok: false, error: `${parentKey} is itself a subtask; subtasks cannot have subtasks` };
-    const projectKey = parent.json?.fields?.project?.key;
-    const proj = await this.call('GET', `/rest/api/3/project/${encodeURIComponent(projectKey)}`);
-    if (proj.status < 200 || proj.status >= 300) return this.fail(proj);
-    const type = (proj.json?.issueTypes ?? []).find((t: any) => t.subtask);
-    if (!type) return { ok: false, error: `project ${projectKey} has no subtask issue type` };
-    const r = await this.call('POST', '/rest/api/3/issue', { fields: { project: { key: projectKey }, parent: { key: parentKey }, issuetype: { id: type.id }, summary: title, description: c.doc } });
+    const t = await this.subtaskType(parentKey);
+    if ('failed' in t) return this.fail(t.failed);
+    if ('no' in t) return { ok: false, error: t.no };
+    const r = await this.call('POST', '/rest/api/3/issue', { fields: { project: { key: t.project }, parent: { key: parentKey }, issuetype: { id: t.typeId }, summary: title, description: c.doc } });
     return r.status >= 200 && r.status < 300 ? { ok: true, id: String(r.json?.key ?? '') } : this.fail(r);
   }
 }

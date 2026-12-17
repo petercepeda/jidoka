@@ -55,6 +55,11 @@ test('subtasks are issues that say "Part of #N", found again by that line, and a
   assert.deepEqual(await gh.createSubtask('acme/widgets#7', 'Child B', 'Details'), { ok: true, id: 'acme/widgets#8' });
   assert.match(calls[0]!.input!, /Details\n\nPart of #7$/);
 });
+test('an issue created a moment ago is found before search has heard of it, so a retry does not make it twice', async () => {
+  const { gh } = fake((args) => ({ stdout: JSON.stringify(args.includes('--search') ? [{ title: 'Old', body: 'Part of #7' }] : [{ title: 'New', body: 'Part of #7' }, { title: 'Old', body: 'Part of #7' }]) }));
+  assert.deepEqual(await gh.listSubtaskTitles('acme/widgets#7'), ['Old', 'New']);
+  await assert.rejects(fake((args) => (args.includes('--search') ? { stdout: '[]' } : { code: 1, stderr: 'rate limited' })).gh.listSubtaskTitles('acme/widgets#7'), /rate limited/);
+});
 
 test('listing open issues maps the fields a picker needs, and a failure throws instead of looking empty', async () => {
   const raw = [{ number: 3, title: 'T', url: 'u', labels: [{ name: 'bug' }], author: { login: 'pete' }, updatedAt: '2026-12-01T00:00:00Z' }, { number: 2, title: 'U', url: 'v', labels: [], author: null }];

@@ -17,7 +17,7 @@ export type PromptInput =
   | ({ kind: 'implement'; ticket: TicketText; mode: 'auto' | 'plan'; planState: PlanState; answers?: Answer[]; /** The plan the person approved, with any note they added. */ plan?: BuildPlan; /** Set when this run picks up an unfinished build, with the last thing that build said, if anything. */ continuing?: { lastMessage?: string }; /** The branch this run works on; the app pushes it, the run never does. */ branch?: string } & Base)
   | ({ kind: 'spike'; ticket: TicketText; priorFindings?: string; followUp?: string } & Base)
   | ({ kind: 'refine'; ticket: TicketText; /** What the readiness checks found missing. */ gaps?: string[]; priorProposal?: string; decisions?: Answer[]; /** What the person wants changed about the previous proposal. */ note?: string } & Base)
-  | ({ kind: 'decompose'; ticket: TicketText; priorProposal?: string; decisions?: Answer[] } & Base)
+  | ({ kind: 'decompose'; ticket: TicketText; /** Titles of the smaller tickets it already has. */ existing?: string[]; priorProposal?: string; decisions?: Answer[]; /** What the person wants changed about the previous split. */ note?: string } & Base)
   | ({ kind: 'review'; prUrl: string; ticket?: TicketText; risk: RiskGrade; /** Every changed path, counted by software: the run must read each one. */ files?: string[]; disclosure?: string } & Base)
   | ({ kind: 'reply'; prUrl: string; threads: { id: string; path?: string }[]; disclosure?: string } & Base)
   | ({ kind: 'fix_checks'; prUrl: string; branch: string; failing: PromptCheck[] } & Base)
@@ -137,8 +137,12 @@ export function buildPrompt(i: PromptInput): string {
         ticketBlock(i.ticket),
         PROSE_CHECKOUT(i.baseBranch),
         'Split this ticket. Your output is parsed: each level-three heading ("### Title") is one subtask title and the text under it is its description; anything above the first heading is an overview for the reviewer. Split along seams, not layers. Prefer fewer pieces. If the ticket is already small enough, return exactly one subtask. A choice nobody has made stays a question, not a subtask.',
-        i.priorProposal && `Previous split:\n<previous>\n${i.priorProposal}\n</previous>\nReturn the COMPLETE revised split.`,
+        'Read the code the ticket is about before you decide where to cut. Each subtask must be something one person can build, check and merge by itself, leaving the product working. Someone will pick it up without reading this ticket, so its text says what should be true when it is done, how to check that, where in the code it belongs, and which other subtask has to come first, by title, if any. Keep it as short as the work allows, and do not write the solution. A title is plain text under 80 characters, with no number in front. Inside a description use bold text or bullets, never a level-one, level-two or level-three heading.',
+        'Together the subtasks cover everything the ticket asks for and nothing it does not. In the overview say, in under 100 words, why you cut it there and which to do first, and name anything in the ticket that no subtask covers. Do not estimate or assign.',
+        !!i.existing?.length && `The ticket already has these subtasks. Do not propose them again, and split only what they leave. If they cover all of it, return no subtask and say so:\n${i.existing.map((t) => `- ${t}`).join('\n')}`,
+        i.priorProposal && `Previous split:\n<previous>\n${i.priorProposal.split('</previous').join('<\\/previous')}\n</previous>\nReturn the COMPLETE revised split, which replaces it.`,
         answers(i.decisions),
+        i.note && `The person asked for this change to the previous split. Follow it:\n${i.note}`,
         NO_TRACKER_WRITES,
         QUESTIONS_BLOCK,
       );

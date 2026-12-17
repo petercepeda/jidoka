@@ -85,6 +85,16 @@ test('createSubtask finds the subtask type by capability, and refuses under a su
   assert.match((await mk(true, []).jira().createSubtask('ACME-1', 'c', 'x') as any).error, /itself a subtask/);
   assert.match((await mk(false, [{ id: '1', subtask: false }]).jira().createSubtask('ACME-1', 'c', 'x') as any).error, /no subtask issue type/);
 });
+test('a ticket that cannot have subtasks is found out before anything is created, and a failed lookup is not a yes', async () => {
+  const at = (issuetype: object, status = 200) => server((c) => (c.url.includes('/project/') ? { json: { issueTypes: [{ id: '9', subtask: true }] } } : { status, json: { fields: { project: { key: 'DEMO' }, issuetype } } }));
+  assert.equal(await at({ name: 'Story', subtask: false, hierarchyLevel: 0 }).jira().whyNoSubtasks('DEMO-1'), undefined);
+  assert.match((await at({ name: 'Epic', subtask: false, hierarchyLevel: 1 }).jira().whyNoSubtasks('DEMO-1'))!, /Epic.*Split one of the tickets inside it/);
+  assert.match((await at({ name: 'Sub-task', subtask: true, hierarchyLevel: -1 }).jira().whyNoSubtasks('DEMO-1'))!, /itself a subtask/);
+  await assert.rejects(at({}, 503).jira().whyNoSubtasks('DEMO-1'), JiraError);
+  const epic = at({ name: 'Epic', hierarchyLevel: 1 });
+  assert.equal((await epic.jira().createSubtask('DEMO-1', 'c', 'x')).ok, false);
+  assert.ok(epic.calls.every((c) => c.method === 'GET'));
+});
 test('writes are refused if conversion would drop a word (H4 guard)', async () => {
   const j = server(() => ({ status: 201, json: {} })).jira();
   // sanity: ordinary text passes the guard

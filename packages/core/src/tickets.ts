@@ -79,6 +79,8 @@ export interface TicketProvider {
   replaceDescription(key: string, markdown: string, guard: ReplaceGuard): Promise<WriteResult>;
   /** Existing child titles let a retry skip what already exists (H3). */
   listSubtaskTitles(key: string): Promise<string[]>;
+  /** Why this ticket cannot have subtasks, in words for the person, or undefined when it can. Throws when it could not ask. */
+  whyNoSubtasks(key: string): Promise<string | undefined>;
   createSubtask(parentKey: string, title: string, markdown: string): Promise<WriteResult>;
 }
 
@@ -118,6 +120,7 @@ export class FakeTicketProvider implements TicketProvider {
     t.description = old ? `${markdown}\n\n## ${ORIGINAL_HEADING}\n\n${old}` : markdown;
     return { ok: true };
   }
+  async whyNoSubtasks(key: string) { return this.tickets.get(key)?.type === 'subtask' ? `${key} is itself a subtask.` : undefined; }
   async listSubtaskTitles(key: string) {
     return (this.subtasks.get(key) ?? []).map((s) => s.title);
   }

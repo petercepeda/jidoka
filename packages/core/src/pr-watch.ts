@@ -64,6 +64,7 @@ export function runNotice(run: Run, item: Pick<WorkItem, 'id' | 'title'>): Notic
   const what: Partial<Record<Run['kind'], [doing: string, done: string]>> = {
     implement: ['The build', run.prUrl ? 'Built, and a draft pull request is open' : 'The build ended without a pull request'],
     refine: ['The refinement', run.findings?.trim() ? 'Proposed ticket text is ready to read' : 'The refinement ended without proposing anything'],
+    decompose: ['The split', run.findings?.trim() ? 'A proposed split is ready to read' : 'The split ended without proposing anything'],
     review: ['The review', 'The review is ready to read'],
     address_comments: ['The run addressing comments', 'The comments have been worked through'],
     fix_checks: ['The run fixing checks', 'The failing checks have been worked through'],

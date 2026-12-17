@@ -3,6 +3,7 @@ import type { Run, RunKind, TicketRef, WorkItem } from './model.js';
 import { newId } from './model.js';
 import { RunGuard, resolvePermissionMode, type AgentHandle, type AgentRunner, type AgentStart, type PermissionMode } from './agent.js';
 import { buildPrompt } from './prompts/build.js';
+import type { TicketText } from './prompts/shared.js';
 import { gradeRisk } from './risk/grade.js';
 import { resolveSensitiveList } from './risk/policy.js';
 import { parseReviewDraft, riskSnapshot, serializeReview } from './review.js';
@@ -14,6 +15,7 @@ import { parseAgentPr, renderPrBody, type PrFacts, type PrTicket } from './pr-de
 import { failureExcerpt, parseFixes, serializeFixes } from './check-fixes.js';
 import { parsePlan, readPlan, serializePlan, type BuildPlan } from './plan.js';
 import { parseReplies, serializeReplies, type ReplyDraftContent } from './replies.js';
+import { parseSplit, splitForRun, splitView } from './split.js';
 import { parseRefinement, refinementView, refinementWithSources, serializeRefinement, type Decision } from './refinement.js';
 import { parseResolution, serializeResolution } from './resolution.js';
 
@@ -68,6 +70,9 @@ export interface RunServiceDeps {
 }
 
 export type StartResult = { ok: true; runId: string; workItemId: string; notes: string[]; done: Promise<void> } | { ok: false; error: string };
+
+/** Every choice made so far. A question decided again takes the new answer. */
+const decided = (before: Decision[] = [], now: Decision[] = []): Decision[] => [...new Map([...before, ...now].map((x) => [x.question, x.choice]))].map(([question, choice]) => ({ question, choice }));
 
 const GITHUB = 'github';
 const JIRA = 'jira';
@@ -524,16 +529,56 @@ export class RunService {
    * proposal already there, the new one starts from it and from what the person decided, and replaces it once it is filed.
    */
   async startRefine(workItemId: string, opts: { repo?: string; /** What the readiness checks found missing. */ gaps?: string[]; decisions?: Decision[]; note?: string } = {}): Promise<StartResult> {
+    const prior = refinementView(this.d.store.draftsForWorkItem(workItemId))?.content;
+    const decisions = decided(prior?.decisions, opts.decisions);
+    const note = opts.note?.trim();
+    return this.startProposal(workItemId, 'refine', opts.repo, async (ticket) => ({
+      prompt: (baseBranch) => buildPrompt({
+        kind: 'refine', ticket, baseBranch, decisions,
+        ...(opts.gaps?.length ? { gaps: opts.gaps } : {}), ...(prior ? { priorProposal: refinementWithSources(prior) } : {}), ...(note ? { note } : {}),
+      }),
+      file: (runId, message, at) => this.fileRefinement(workItemId, runId, message, at, decisions, ticket.description),
+    }));
+  }
+
+  /**
+   * Reads the code and proposes smaller tickets to cut this one into (F6). Creates none of them: the person chooses
+   * which, and agrees to it, afterwards.
+   */
+  async startSplit(workItemId: string, opts: { repo?: string; decisions?: Decision[]; note?: string } = {}): Promise<StartResult> {
+    const prior = splitView(this.d.store.draftsForWorkItem(workItemId))?.content;
+    const decisions = decided(prior?.decisions, opts.decisions);
+    const note = opts.note?.trim();
+    return this.startProposal(workItemId, 'decompose', opts.repo, async (ticket, tickets) => {
+      let existing: string[];
+      try {
+        // Asked before the run and not after it, so nobody waits for a split that cannot be created.
+        const no = await tickets.whyNoSubtasks(ticket.key);
+        if (no) return { error: no };
+        existing = await tickets.listSubtaskTitles(ticket.key);
+      } catch (e) { return { error: `Could not read which subtasks ${ticket.key} has: ${(e as Error).message}` }; }
+      return {
+        prompt: (baseBranch) => buildPrompt({ kind: 'decompose', ticket, baseBranch, existing, decisions, ...(prior ? { priorProposal: splitForRun(prior) } : {}), ...(note ? { note } : {}) }),
+        file: (runId, message, at) => this.fileSplit(workItemId, runId, message, at, decisions, { description: ticket.description, existing }),
+      };
+    });
+  }
+
+  /** A run that reads the code and leaves a proposal about a ticket for the person, changing nothing (F1). */
+  private async startProposal(
+    workItemId: string, kind: 'refine' | 'decompose', chosenRepo: string | undefined,
+    plan: (ticket: TicketText, tickets: TicketProvider) => Promise<{ prompt: (baseBranch: string) => string; file: (runId: string, message: string | undefined, at: string) => void } | { error: string }>,
+  ): Promise<StartResult> {
     const { store, tickets } = this.d;
     const item = store.getWorkItem(workItemId);
-    if (!item?.ticket || !isIssueItem(item)) return { ok: false, error: 'This work item has no issue or ticket to refine.' };
+    if (!item?.ticket || !isIssueItem(item)) return { ok: false, error: `This work item has no issue or ticket to ${kind === 'refine' ? 'refine' : 'split'}.` };
     if (!tickets) return { ok: false, error: 'No ticket source is connected.' };
     const key = item.ticket.key;
-    const repo = buildTarget(item.ticket)?.repo ?? opts.repo;
+    const repo = buildTarget(item.ticket)?.repo ?? chosenRepo;
     if (!repo) return { ok: false, error: `Choose the repository ${key} is about.` };
     if (store.runsForWorkItem(workItemId).some((r) => r.status === 'running')) return { ok: false, error: 'Another run is working on this item. Wait for it to finish.' };
-    if (!this.guard.tryAcquire(workItemId, 'refine')) return { ok: false, error: 'This ticket is already being refined.' };
-    const fail = (error: string): StartResult => { this.guard.release(workItemId, 'refine'); return { ok: false, error }; };
+    if (!this.guard.tryAcquire(workItemId, kind)) return { ok: false, error: `This ticket is already being ${kind === 'refine' ? 'refined' : 'split'}.` };
+    const fail = (error: string): StartResult => { this.guard.release(workItemId, kind); return { ok: false, error }; };
 
     const mode = resolvePermissionMode(this.d.wantedMode ?? 'bypassPermissions', this.d.allowedModes);
     if ('refused' in mode) return fail(mode.refused);
@@ -541,22 +586,16 @@ export class RunService {
     try { ticket = await tickets.getTicket(key); } catch (e) { return fail(`Could not read ${key}: ${(e as Error).message}`); }
     if (!ticket) return fail(`${key} was not found, or you do not have access to it.`);
 
+    const work = await plan({ key, title: ticket.title, description: ticket.description }, tickets);
+    if ('error' in work) return fail(work.error);
+
     const runId = newId('run', this.now());
-    const ws = await this.d.workspace.prepare({ runId, kind: 'refine', repo });
+    const ws = await this.d.workspace.prepare({ runId, kind, repo });
     if (!ws.ok) return fail(ws.error);
-    store.insertRun({ id: runId, workItemId, kind: 'refine', status: 'running', startedAt: this.now().toISOString(), repo, checkoutPath: ws.cwd, brief: `Refine ${key}` });
+    store.insertRun({ id: runId, workItemId, kind, status: 'running', startedAt: this.now().toISOString(), repo, checkoutPath: ws.cwd, brief: `${kind === 'refine' ? 'Refine' : 'Split'} ${key}` });
     this.d.onChange?.();
 
-    const prior = refinementView(store.draftsForWorkItem(workItemId))?.content;
-    // A question decided again takes the new answer.
-    const decided = new Map([...(prior?.decisions ?? []), ...(opts.decisions ?? [])].map((x) => [x.question, x.choice]));
-    const decisions = [...decided].map(([question, choice]) => ({ question, choice }));
-    const note = opts.note?.trim();
-    const prompt = buildPrompt({
-      kind: 'refine', ticket: { key, title: ticket.title, description: ticket.description }, baseBranch: ws.baseBranch ?? 'main', decisions,
-      ...(opts.gaps?.length ? { gaps: opts.gaps } : {}), ...(prior ? { priorProposal: refinementWithSources(prior) } : {}), ...(note ? { note } : {}),
-    });
-    const handle = this.launch({ runId, workItemId, kind: 'refine', prompt, cwd: ws.cwd, permissionMode: mode.mode, streamPath: this.d.streamPath(runId) });
+    const handle = this.launch({ runId, workItemId, kind, prompt: work.prompt(ws.baseBranch ?? 'main'), cwd: ws.cwd, permissionMode: mode.mode, streamPath: this.d.streamPath(runId) });
     this.handles.set(runId, handle);
 
     const notes = [...ws.notes, ...(mode.note ? [mode.note] : [])];
@@ -564,10 +603,10 @@ export class RunService {
       const finishedAt = this.now().toISOString();
       if (r.startError) { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt, findings: r.startError, findingsCapturedAt: finishedAt }); return; }
       store.updateRun(runId, outcomePatch({ ...(r.exitCode !== undefined ? { exitCode: r.exitCode } : {}), signalled: r.signalled, events: r.events }, finishedAt));
-      if (store.getRun(runId)?.status === 'complete') this.fileRefinement(workItemId, runId, r.finalMessage, finishedAt, decisions, ticket.description);
+      if (store.getRun(runId)?.status === 'complete') work.file(runId, r.finalMessage, finishedAt);
     }).catch((e: unknown) => {
       try { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt: this.now().toISOString(), findings: `Bookkeeping failed: ${(e as Error).message}` }); } catch { /* store gone */ }
-    }).finally(() => this.ended(runId, workItemId, 'refine'));
+    }).finally(() => this.ended(runId, workItemId, kind));
 
     return { ok: true, runId, workItemId, notes, done };
   }
@@ -579,6 +618,15 @@ export class RunService {
     if (!content) return;
     for (const d of store.draftsForWorkItem(workItemId)) if (d.kind === 'ticket_text' && d.status !== 'discarded') store.setDraftStatus(d.id, 'discarded');
     store.insertDraft({ id: newId('dr', this.now()), workItemId, runId, kind: 'ticket_text', body: serializeRefinement({ ...content, ...(description !== undefined ? { basedOn: { description } } : {}) }), status: 'draft', createdAt: at });
+  }
+
+  /** Files the split a run ended with, in place of the earlier one. */
+  private fileSplit(workItemId: string, runId: string, message: string | undefined, at: string, decisions: Decision[], basedOn?: { description: string; existing: string[] }): void {
+    const { store } = this.d;
+    const content = parseSplit(message, decisions);
+    if (!content) return;
+    for (const d of store.draftsForWorkItem(workItemId)) if (d.kind === 'subtasks' && d.status !== 'discarded') store.setDraftStatus(d.id, 'discarded');
+    store.insertDraft({ id: newId('dr', this.now()), workItemId, runId, kind: 'subtasks', body: JSON.stringify({ ...content, ...(basedOn ? { basedOn } : {}) }), status: 'draft', createdAt: at });
   }
 
   /** The newest plan a build of this work item stopped with, and the run that wrote it. */
@@ -674,6 +722,7 @@ export class RunService {
       // No closing event and no live process: it died with the app.
       this.d.store.updateRun(run.id, Object.keys(patch).length ? patch : { status: 'failed', reason: 'crashed', finishedAt });
       if (run.kind === 'refine' && patch.status === 'complete') this.fileRefinement(run.workItemId, run.id, closingResult(events)?.text, finishedAt, refinementView(this.d.store.draftsForWorkItem(run.workItemId))?.content.decisions ?? []);
+      if (run.kind === 'decompose' && patch.status === 'complete') this.fileSplit(run.workItemId, run.id, closingResult(events)?.text, finishedAt, splitView(this.d.store.draftsForWorkItem(run.workItemId))?.content.decisions ?? []);
       if (run.kind === 'implement' && patch.status === 'complete') this.stopForPlan(run.workItemId, run.id, closingResult(events)?.text, finishedAt);
       n++;
     }
