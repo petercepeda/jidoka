@@ -17,14 +17,14 @@ const input = 'h-9 w-full rounded-lg border border-border bg-muted/50 px-3 text-
 type Row = { id: number; repo: string; path: string; check?: { exists: boolean; isGitRepo: boolean } };
 type ProductRow = { name: string; project: string; components: string; repoIds: number[] };
 /** The kinds of run the app can start today. */
-const MODEL_KINDS: RunKind[] = ['implement', 'review', 'address_comments', 'resolve_conflicts'];
-type Form = { rows: Row[]; products: ProductRow[]; models: Partial<Record<RunKind, string>>; workRoot: string; claudePath: string; ghPath: string; maxPermission: PermissionMode; disclosure: string; jiraUrl: string; jiraEmail: string; jiraProject: string; jiraEstimate: string; /** Only what was just typed. The saved token never comes back to the page. */ jiraToken: string };
+const MODEL_KINDS: RunKind[] = ['implement', 'review', 'address_comments', 'fix_checks', 'resolve_conflicts'];
+type Form = { rows: Row[]; products: ProductRow[]; models: Partial<Record<RunKind, string>>; workRoot: string; claudePath: string; ghPath: string; maxPermission: PermissionMode; disclosure: string; notifications: boolean; jiraUrl: string; jiraEmail: string; jiraProject: string; jiraEstimate: string; /** Only what was just typed. The saved token never comes back to the page. */ jiraToken: string };
 
 const toForm = (s: Settings): Form => ({
   rows: Object.entries(s.repos).map(([repo, path], id) => ({ id, repo, path })),
   products: (s.products ?? []).map((p) => ({ name: p.name, project: p.project, components: (p.components ?? []).join(', '), repoIds: p.repos.map((r) => Object.keys(s.repos).indexOf(r)) })),
   models: { ...s.models },
-  workRoot: s.workRoot ?? '', claudePath: s.claudePath ?? '', ghPath: s.ghPath ?? '', maxPermission: s.maxPermission, disclosure: s.disclosure ?? '',
+  workRoot: s.workRoot ?? '', claudePath: s.claudePath ?? '', ghPath: s.ghPath ?? '', maxPermission: s.maxPermission, disclosure: s.disclosure ?? '', notifications: s.notifications !== false,
   jiraUrl: s.jira?.baseUrl ?? '', jiraEmail: s.jira?.email ?? '', jiraProject: s.jira?.projectKey ?? '', jiraEstimate: s.jira?.estimateField ?? '', jiraToken: '',
 });
 
@@ -61,6 +61,7 @@ function toSettings(f: Form): { settings?: Settings; problems: string[] } {
   if (f.claudePath.trim()) s.claudePath = f.claudePath.trim();
   if (f.ghPath.trim()) s.ghPath = f.ghPath.trim();
   if (f.disclosure.trim()) s.disclosure = f.disclosure.trim();
+  if (!f.notifications) s.notifications = false;
   const jira = toJira(f);
   if (jira) s.jira = jira;
   if (products.length) s.products = products;
@@ -385,6 +386,16 @@ export function SettingsView() {
           <Field label="Disclosure line" hint="Added once to the end of every review summary, so reviewers can tell an agent drafted it. One line.">
             <input className={input} value={form.disclosure} placeholder={DEFAULT_DISCLOSURE} onChange={(e) => set({ disclosure: e.target.value })} />
           </Field>
+        </CardBody>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle>Notifications</CardTitle></CardHeader>
+        <CardBody>
+          <label className="flex cursor-pointer gap-3">
+            <input type="checkbox" className="mt-1" checked={form.notifications} onChange={(e) => set({ notifications: e.target.checked })} />
+            <span><span className="block text-sm font-medium">Tell me when something needs me</span><span className="block text-xs text-muted-foreground">When a run ends, or when checks fail, a comment arrives, changes are requested, a conflict appears, or your pull request is merged or closed. Only while Jidoka is open and you are in another window.</span></span>
+          </label>
         </CardBody>
       </Card>
 

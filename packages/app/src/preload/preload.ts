@@ -36,6 +36,8 @@ const api: JidokaApi = {
   testTool: (tool, bin) => ipcRenderer.invoke(IPC.testTool, tool, bin),
   testJira: (jira, token) => ipcRenderer.invoke(IPC.testJira, jira, token),
   signIn: (bin) => ipcRenderer.invoke(IPC.signIn, bin),
+  watchError: () => ipcRenderer.invoke(IPC.watchError),
+  onOpenItem: (cb) => { const h = (_e: unknown, id: string) => cb(id); ipcRenderer.on(IPC.openItem, h); return () => { ipcRenderer.removeListener(IPC.openItem, h); }; },
   onChange: (cb) => { const h = () => cb(); ipcRenderer.on(IPC.changed, h); return () => { ipcRenderer.removeListener(IPC.changed, h); }; },
   listCleanupCandidates: () => ipcRenderer.invoke(IPC.listCleanupCandidates),
   removeCheckouts: (runIds) => ipcRenderer.invoke(IPC.removeCheckouts, runIds),

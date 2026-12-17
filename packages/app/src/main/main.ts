@@ -1,9 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Notification, safeStorage, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, buildInbox, buildToContinue, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
+import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, gather, PrWatcher, runNotice, buildInbox, buildToContinue, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Notice, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
 import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, handedOn, httpFetch, readTail, spawnProcess, trackedFiles } from '@jidoka/adapters';
 import { IPC, type AddResult, type Candidate, type AuditView, type BacklogRow, type BacklogView, type BuildView, type CheckoutCandidate, type JiraTokenState, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
 
@@ -13,7 +13,7 @@ if (!app.requestSingleInstanceLock()) app.quit();
 let store: Store | undefined;
 const dbPath = () => path.join(app.getPath('userData'), 'jidoka.db');
 const getStore = (): Store => (store ??= SqliteStore.open(dbPath()));
-const inbox = () => { const s = getStore(); return buildInbox({ workItems: s.listWorkItems(), runs: s.listRuns(), drafts: s.listWorkItems().flatMap((w) => s.draftsForWorkItem(w.id)) }); };
+const inbox = () => { const s = getStore(); return buildInbox({ workItems: s.listWorkItems(), runs: s.listRuns(), drafts: s.listWorkItems().flatMap((w) => s.draftsForWorkItem(w.id)), prs: s.listPrWatches() }); };
 
 const runLogPath = (runId: string) => path.join(app.getPath('userData'), 'runs', `${runId.replace(/[^\w-]/g, '')}.jsonl`);
 const settingsPath = () => path.join(app.getPath('userData'), 'settings.json');
@@ -57,6 +57,48 @@ function connectJira(j: JiraSettings | undefined, typedToken?: string): { jira: 
   return { jira: new JiraTickets({ baseUrl: j.baseUrl, email: j.email, token, fetch: httpFetch(), ...(j.estimateField ? { estimateField: j.estimateField } : {}) }) };
 }
 
+const changed = () => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.changed); };
+
+/** Says it through the system, unless the person is already looking at Jidoka, where the inbox says it. */
+function notify(notices: Notice[]) {
+  if (!notices.length || !Notification.isSupported() || BrowserWindow.getFocusedWindow() || loadSettings().settings.notifications === false) return;
+  for (const n of gather(notices)) {
+    const shown = new Notification({ title: n.title, body: n.body });
+    speaking.add(shown); // kept until it is done with: a collected notification loses its click
+    const done = () => speaking.delete(shown);
+    shown.on('click', () => {
+      done();
+      const w = BrowserWindow.getAllWindows()[0];
+      if (!w) return;
+      if (w.isMinimized()) w.restore();
+      w.show(); w.focus();
+      if (n.workItemId) w.webContents.send(IPC.openItem, n.workItemId);
+    });
+    shown.on('close', done);
+    shown.show();
+  }
+}
+const speaking = new Set<Notification>();
+
+const WATCH_EVERY = 2 * 60_000;
+let watcher: PrWatcher | undefined;
+let watchError: string | undefined;
+let lastWatch = 0;
+/** Looks at the open pull requests now. Never throws: the next look is two minutes away. */
+async function watchNow() {
+  try {
+    const st = getStore();
+    if (isSampleOnly(st)) return;
+    lastWatch = Date.now();
+    watcher ??= new PrWatcher({ store: st, forge: () => getCtx().forge, prRef: (id) => getCtx().service.prRef(id) });
+    const r = await watcher.sweep();
+    const was = watchError;
+    watchError = r.error;
+    if (r.changed || was !== watchError) changed();
+    notify(r.notices);
+  } catch { /* the store closed under it, as when the app quits */ }
+}
+
 interface Ctx { settings: Settings; forge: GitHubForge; github: GitHubIssues; tickets: TicketRouter; service: RunService }
 let ctx: Ctx | undefined;
 let dirty = true;
@@ -85,7 +127,13 @@ function getCtx(): Ctx {
     // Replies to the threads the person chose are posted as soon as the run files them.
     onReplyDraft: (draftId) => autoSendReplies({ store: getStore(), forge, ...(settings.disclosure ? { disclosure: settings.disclosure } : {}) }, draftId),
     ...(settings.disclosure ? { disclosure: settings.disclosure } : {}),
-    onChange: () => { for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.changed); },
+    onChange: changed,
+    onRunEnd: (run) => {
+      const item = getStore().getWorkItem(run.workItemId);
+      const n = item && runNotice(run, item);
+      if (n) notify([n]);
+      setTimeout(() => void watchNow(), 5_000); // a push changes the pull request; GitHub needs a moment to say so
+    },
   });
   service.settleOrphans((p) => (fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : undefined)); // A4
   ctx = { settings, forge, github, tickets, service };
@@ -252,8 +300,12 @@ function createWindow() {
   else void win.loadFile(path.join(__dirname, '../renderer/index.html'));
 }
 
+// Windows shows notifications only for a program it can name.
+if (isWin) app.setAppUserModelId(app.isPackaged ? 'Jidoka' : process.execPath);
+
 app.whenReady().then(() => {
   ipcMain.handle(IPC.inbox, () => inbox());
+  ipcMain.handle(IPC.watchError, () => watchError);
   ipcMain.handle(IPC.sample, () => { seedDemo(getStore()); return inbox(); });
   ipcMain.handle(IPC.workItem, (_e, id: string) => workItem(id));
   ipcMain.handle(IPC.sendReview, (_e, draftId: string, content: ReviewDraftContent, replace?: boolean) => sendReviewDraft({ store: getStore(), forge: getCtx().forge, ...(getCtx().settings.disclosure ? { disclosure: getCtx().settings.disclosure } : {}) }, draftId, content, replace ? { replace: true } : {}));
@@ -472,13 +524,16 @@ app.whenReady().then(() => {
   });
   ipcMain.handle(IPC.reset, () => {
     if (!isSampleOnly(getStore())) throw new Error('Refusing to reset: this store holds real work, not just sample data.');
-    store?.close(); store = undefined; ctx = undefined; dirty = true; // the service holds the old store
+    store?.close(); store = undefined; ctx = undefined; watcher = undefined; dirty = true; // the service holds the old store
     for (const suffix of ['', '-wal', '-shm']) fs.rmSync(dbPath() + suffix, { force: true });
     seedDemo(getStore());
     return inbox();
   });
   getCtx(); // settles any run left over from a previous session
   createWindow();
+  void watchNow();
+  setInterval(() => void watchNow(), WATCH_EVERY);
+  app.on('browser-window-focus', () => { if (Date.now() - lastWatch > 30_000) void watchNow(); });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 app.on('window-all-closed', () => { ctx?.service.stopAll(); store?.close(); if (process.platform !== 'darwin') app.quit(); });

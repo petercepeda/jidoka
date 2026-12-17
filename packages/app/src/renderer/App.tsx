@@ -29,7 +29,13 @@ export function App() {
   const [repoFilter, setRepoFilter] = useState<string>(getPref('repoFilter') ?? 'all');
 
   const load = useCallback((p: Promise<InboxRow[]>) => p.then(setRows).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))), []);
-  useEffect(() => { void load(api.inbox()); return api.onChange(() => void load(api.inbox())); }, [load]);
+  const [stale, setStale] = useState<string>();
+  useEffect(() => {
+    const read = () => { void load(api.inbox()); void api.watchError().then(setStale); };
+    read();
+    return api.onChange(read);
+  }, [load]);
+  useEffect(() => api.onOpenItem((id) => { setShowAdd(false); openItem(id); }), []);
 
   const added = (r: { workItemId?: string; notes: string[] }) => {
     setShowAdd(false); setFilter('all'); setRepoFilter('all'); // so the item just added is not hidden by a filter
@@ -100,6 +106,7 @@ export function App() {
             ) : visible.length === 0 ? <p className="p-4 text-sm text-muted-foreground">Nothing matches this filter.</p>
             : <InboxList rows={visible} selectedId={current?.id} onSelect={setSelected} />}
         </div>
+        {stale && <p role="status" className="border-t border-border p-3 text-xs text-muted-foreground">Some pull requests could not be read from GitHub, so what is shown about them may be out of date. <span className="break-words">{stale}</span></p>}
         {rows && rows.length > 0 && rows.every((r) => r.ticketKey?.startsWith('DEMO-')) && (
           <div className="border-t border-border p-3">
             <Button variant="ghost" size="sm" onClick={() => void load(api.resetSampleData())}>Reset sample data</Button>

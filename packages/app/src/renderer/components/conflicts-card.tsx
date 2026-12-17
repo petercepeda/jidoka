@@ -18,7 +18,7 @@ export function ConflictsCard({ view, refresh, onConflicting }: { view: WorkItem
   const [status, setStatus] = useState<{ mergeable: 'mergeable' | 'conflicting' | 'unknown'; state: 'open' | 'closed' | 'merged'; baseBranch: string }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const version = `${view.row.runCount}:${view.row.updatedAt}`;
+  const version = `${view.row.runCount}:${view.row.updatedAt}:${view.row.prVersion ?? ''}`;
   const [tick, setTick] = useState(0);
   const hasPr = !!view.prUrl;
   useEffect(() => {

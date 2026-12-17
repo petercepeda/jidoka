@@ -34,7 +34,7 @@ export function Detail({ row }: { row: InboxRow }) {
   const data = row.series.map((r, i) => ({ name: `${i + 1}. ${KIND_LABEL[r.kind] ?? r.kind}`, cost: r.costUsd, status: r.status }));
   const [view, setView] = useState<WorkItemView>();
   const refresh = useCallback(() => api.workItem(row.id).then(setView), [row.id]);
-  useEffect(() => { void refresh(); }, [refresh, row.updatedAt, row.pendingDrafts, row.runCount, row.attention]);
+  useEffect(() => { void refresh(); }, [refresh, row.updatedAt, row.pendingDrafts, row.runCount, row.attention, row.prVersion]);
   useEffect(() => { setView(undefined); }, [row.id]);
   const [tab, setTab] = useState<Tab>('overview');
   const [openThreads, setOpenThreads] = useState<number>();

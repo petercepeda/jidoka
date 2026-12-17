@@ -54,6 +54,8 @@ function browserDemo(): JidokaApi {
     testTool: async (tool) => ({ ok: true, detail: `${tool} (demo mode)` }),
     testJira: async () => ({ ok: false, detail: 'Demo mode: not connected to Jira.' }),
     signIn: async () => ({ ok: false, detail: 'Demo mode: sign-in is only available in the app.' }),
+    watchError: async () => undefined,
+    onOpenItem: () => () => {},
     onChange: () => () => {},
     listCleanupCandidates: async () => ({ ok: true, candidates: [] }),
     removeCheckouts: async () => ({ ok: true, removed: 0, skipped: [] }),

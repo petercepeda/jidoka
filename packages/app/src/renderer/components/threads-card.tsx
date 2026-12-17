@@ -31,7 +31,7 @@ export function ThreadsCard({ view, refresh, onCount }: { view: WorkItemView; re
     setPicked((p) => (p.size === 0 ? new Set(r.threads.filter((t) => open(t) && !isPraise(t)).map((t) => t.id)) : new Set([...p].filter((id) => r.threads.some((t) => t.id === id && open(t))))));
   }, [view.row.id, onCount]);
   // Reads on open, and again whenever a run finishes (the replies or the push may have changed what is open).
-  useEffect(() => { void load(); }, [load, runId, view.replies.length]);
+  useEffect(() => { void load(); }, [load, runId, view.replies.length, view.row.prVersion]);
 
   const toggle = (id: string) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const go = async () => {

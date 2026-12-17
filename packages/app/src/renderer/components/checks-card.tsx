@@ -18,7 +18,7 @@ export function ChecksCard({ view, refresh, onFailing }: { view: WorkItemView; r
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [tick, setTick] = useState(0);
-  const version = `${view.row.runCount}:${view.row.updatedAt}`;
+  const version = `${view.row.runCount}:${view.row.updatedAt}:${view.row.prVersion ?? ''}`;
   useEffect(() => {
     let stale = false;
     void api.prChecks(view.row.id).then((r) => { if (!stale) setChecks(r); });
