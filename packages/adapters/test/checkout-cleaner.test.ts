@@ -227,3 +227,13 @@ test('safety checks run in the checkout directory, not the clone', async () => {
   assert.ok(calls.some((x) => x.startsWith('[/work/run_abc]')), 'safety check ran in checkout dir');
   assert.ok(!calls.some((x) => x.startsWith('[/clones/widgets]')), 'safety check did not run in clone');
 });
+test('a checkout handed on to a continued build belongs to the newer run, so an old run cannot offer it for removal', async () => {
+  const { c } = cleaner(cleanRules);
+  const old = run({ id: 'r1', workItemId: 'w1', status: 'stopped' });
+  const working = run({ id: 'r2', workItemId: 'w1', status: 'running', startedAt: '2024-09-30T00:00:00Z', finishedAt: undefined });
+  assert.deepEqual(await c.listCandidates([old, working], new Map()), []);
+  const recent = { ...working, status: 'complete' as const, finishedAt: '2024-09-30T01:00:00Z' };
+  assert.deepEqual(await c.listCandidates([old, recent], new Map()), [], 'the newer run finished yesterday');
+  const stale = { ...recent, startedAt: '2024-09-11T00:00:00Z', finishedAt: '2024-09-12T00:00:00Z' };
+  assert.deepEqual((await c.listCandidates([old, stale], new Map())).map((x) => x.runId), ['r2'], 'listed once, not once per run');
+});

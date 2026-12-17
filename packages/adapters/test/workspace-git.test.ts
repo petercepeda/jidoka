@@ -152,3 +152,13 @@ test('discarding removes a checkout and branch only when the run left nothing in
   assert.equal(await unknown.w.discard(req), false);
   for (const t of [commits, dirty, unknown]) assert.ok(!t.calls.some((c) => c.startsWith('branch -D')));
 });
+test('a continued build gets its old checkout back as it was, and only while it is still on that branch', async () => {
+  const req = { runId: 'r2', kind: 'implement' as const, repo: 'acme/widgets', existing: { cwd: '/work/r1', branch: 'jidoka/7-x' } };
+  const t = ws([[/symbolic-ref --short HEAD/, { stdout: 'jidoka/7-x\n' }], [/symbolic-ref/, { stdout: 'origin/main' }]]);
+  assert.deepEqual(await t.w.prepare(req), { ok: true, cwd: '/work/r1', notes: [], branch: 'jidoka/7-x', baseBranch: 'main' });
+  assert.ok(!t.calls.some((c) => /worktree|checkout|reset|fetch/.test(c)), 'nothing in it is touched');
+  for (const head of [{ code: 128 }, { stdout: 'something-else\n' }]) {
+    const r = await ws([[/symbolic-ref --short HEAD/, head]]).w.prepare(req);
+    assert.ok(!r.ok && /Start over/.test(r.error));
+  }
+});

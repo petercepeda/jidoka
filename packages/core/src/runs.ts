@@ -143,6 +143,21 @@ export function outcomePatch(ev: Evidence, now: string): Partial<Run> {
   return patch;
 }
 
+/**
+ * The build a Continue picks up (A2): the newest one, when it stopped partway and its branch and checkout are on
+ * record. A call the model refused on the first turn did nothing and fails the same way again, so only one that had
+ * got further counts. Once a pull request is open the build is over.
+ */
+export function buildToContinue(runs: Run[]): (Run & { repo: string; branch: string; checkoutPath: string }) | undefined {
+  const builds = runs.filter((r) => r.kind === 'implement').sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id));
+  const last = builds[builds.length - 1];
+  if (!last || builds.some((r) => r.prUrl)) return undefined;
+  const { repo, branch, checkoutPath } = last;
+  if (!repo || !branch || !checkoutPath) return undefined;
+  const partway = last.status === 'stopped' || (last.status === 'failed' && (last.reason !== 'api_error' || (last.usage?.turns ?? 0) > 1));
+  return partway ? { ...last, repo, branch, checkoutPath } : undefined;
+}
+
 /** Sum what a task cost across all its runs. Absent figures stay absent; turns are never summed (A2). */
 export function aggregateUsage(runs: Pick<Run, 'usage'>[]): Omit<Usage, 'turns'> | undefined {
   let any = false;

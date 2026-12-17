@@ -7,7 +7,7 @@ import { gradeRisk } from './risk/grade.js';
 import { resolveSensitiveList } from './risk/policy.js';
 import { parseReviewDraft, riskSnapshot, serializeReview } from './review.js';
 import { flagOffDiff, parseDiffLines } from './diff-lines.js';
-import { closingResult, outcomePatch, parseStream } from './runs.js';
+import { buildToContinue, closingResult, outcomePatch, parseStream } from './runs.js';
 import type { Store } from './store.js';
 import type { TicketProvider } from './tickets.js';
 import { parseAgentPr, renderPrBody, type PrFacts, type PrTicket } from './pr-description.js';
@@ -23,6 +23,8 @@ export interface WorkspaceRequest {
   pullNumber?: number;
   /** Build runs: cut this new branch from the freshly fetched base. */
   branch?: string;
+  /** Continued builds: work on in this checkout, as it was left. Refused when it is gone or no longer on this branch. */
+  existing?: { cwd: string; branch: string };
   /** Address runs: check out the tip of this existing remote branch (the pull request's own), to add commits to it. */
   continueBranch?: string;
   /** With `continueBranch`: merge the freshly fetched `origin/<this branch>` into it. A failed fetch stops the run. */
@@ -375,7 +377,16 @@ export class RunService {
    * Implements the work item's ticket on its own branch, then pushes and opens a DRAFT pull request (C1).
    * `repo` is where to build a Jira ticket, which does not say; a GitHub issue is always built in its own repository.
    */
-  async startBuild(workItemId: string, opts: { repo?: string } = {}): Promise<StartResult> {
+  async startBuild(workItemId: string, opts: { repo?: string } = {}): Promise<StartResult> { return this.build(workItemId, opts); }
+
+  /** Picks up the last build where it stopped: a new run, on the same branch and in the same checkout (A2). */
+  async continueBuild(workItemId: string): Promise<StartResult> {
+    const from = buildToContinue(this.d.store.runsForWorkItem(workItemId));
+    if (!from) return { ok: false, error: 'There is no unfinished build to continue.' };
+    return this.build(workItemId, { repo: from.repo, from });
+  }
+
+  private async build(workItemId: string, opts: { repo?: string; from?: ReturnType<typeof buildToContinue> }): Promise<StartResult> {
     const { store, tickets, forge } = this.d;
     const item = store.getWorkItem(workItemId);
     if (!item?.ticket || !isIssueItem(item)) return { ok: false, error: 'This work item has no issue or ticket to build from.' };
@@ -383,7 +394,8 @@ export class RunService {
     const key = item.ticket.key;
     const target = buildTarget(item.ticket);
     if (!target) return { ok: false, error: `Unrecognised ticket key ${key}.` };
-    const repo = target.repo ?? opts.repo;
+    const { from } = opts;
+    const repo = from?.repo ?? target.repo ?? opts.repo;
     if (!repo) return { ok: false, error: `Choose the repository to build ${key} in.` };
     if (item.planState === 'awaiting_approval') return { ok: false, error: 'A plan for this ticket is waiting for your approval.' };
     if (!this.guard.tryAcquire(workItemId, 'implement')) return { ok: false, error: 'A build is already running for this ticket.' };
@@ -403,15 +415,15 @@ export class RunService {
     // Approval belongs to the work item, so it still holds when the first build of the plan failed (B3).
     const plan = item.planState === 'approved' ? this.planOf(workItemId)?.plan : undefined;
     const runId = newId('run', this.now());
-    const ws = await this.d.workspace.prepare({ runId, kind: 'implement', repo, branch: branchFor(target.id, ticket.title) });
+    const ws = await this.d.workspace.prepare({ runId, kind: 'implement', repo, ...(from ? { existing: { cwd: from.checkoutPath, branch: from.branch } } : { branch: branchFor(target.id, ticket.title) }) });
     if (!ws.ok) return fail(ws.error);
-    const branch = ws.branch ?? branchFor(target.id, ticket.title);
+    const branch = from?.branch ?? ws.branch ?? branchFor(target.id, ticket.title);
     const base = ws.baseBranch ?? 'main';
 
-    store.insertRun({ id: runId, workItemId, kind: 'implement', status: 'running', startedAt: this.now().toISOString(), repo, branch, checkoutPath: ws.cwd, brief: `Build ${key}` });
+    store.insertRun({ id: runId, workItemId, kind: 'implement', status: 'running', startedAt: this.now().toISOString(), repo, branch, checkoutPath: ws.cwd, brief: `${from ? 'Continue' : 'Build'} ${key}` });
     this.d.onChange?.();
 
-    const prompt = buildPrompt({ kind: 'implement', ticket: { key, title: ticket.title, description: ticket.description }, mode: 'auto', planState: item.planState, ...(plan ? { plan } : {}), baseBranch: base, branch });
+    const prompt = buildPrompt({ kind: 'implement', ticket: { key, title: ticket.title, description: ticket.description }, mode: 'auto', planState: item.planState, ...(plan ? { plan } : {}), ...(from ? { continuing: from.findings?.trim() ? { lastMessage: from.findings.trim() } : {} } : {}), baseBranch: base, branch });
     const handle = this.launch({ runId, workItemId, kind: 'implement', prompt, cwd: ws.cwd, permissionMode: mode.mode, streamPath: this.d.streamPath(runId) });
     this.handles.set(runId, handle);
 

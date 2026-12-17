@@ -37,6 +37,10 @@ async function isSafeToRemove(git: Exec, checkoutPath: string): Promise<boolean>
   return true;
 }
 
+/** A continued build works on in an earlier run's checkout, which then belongs to the newer run. */
+export const handedOn = (run: Run, runs: Run[]): boolean =>
+  runs.some((r) => r.id !== run.id && r.checkoutPath === run.checkoutPath && (r.status === 'running' || r.startedAt > run.startedAt));
+
 /** Finds and removes stale run checkouts (git worktrees). */
 export class GitCheckoutCleaner {
   constructor(private readonly cfg: GitCheckoutCleanerConfig) {}
@@ -61,7 +65,7 @@ export class GitCheckoutCleaner {
     const candidates: CheckoutCandidate[] = [];
     for (const run of runs) {
       if (run.status === 'running') continue;
-      if (!run.checkoutPath || !run.finishedAt) continue;
+      if (!run.checkoutPath || !run.finishedAt || handedOn(run, runs)) continue;
 
       const ageMs = this.now().getTime() - new Date(run.finishedAt).getTime();
       const prState = run.prUrl ? prStates.get(run.prUrl) : undefined;

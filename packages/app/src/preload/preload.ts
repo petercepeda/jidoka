@@ -13,6 +13,7 @@ const api: JidokaApi = {
   listBacklog: (source) => ipcRenderer.invoke(IPC.listBacklog, source),
   addItem: (repo, kind, number) => ipcRenderer.invoke(IPC.addItem, repo, kind, number),
   startBuild: (id, repo) => ipcRenderer.invoke(IPC.startBuild, id, repo),
+  continueBuild: (id) => ipcRenderer.invoke(IPC.continueBuild, id),
   approvePlan: (id, note) => ipcRenderer.invoke(IPC.approvePlan, id, note),
   dismissPlan: (id) => ipcRenderer.invoke(IPC.dismissPlan, id),
   retryPullRequest: (id) => ipcRenderer.invoke(IPC.retryPr, id),

@@ -3,8 +3,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { activityLog, autoSendReplies, composition, readPlan, readResolution, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, buildInbox, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
-import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, httpFetch, readTail, spawnProcess, trackedFiles } from '@jidoka/adapters';
+import { activityLog, autoSendReplies, composition, readPlan, readResolution, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, buildInbox, buildToContinue, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
+import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, handedOn, httpFetch, readTail, spawnProcess, trackedFiles } from '@jidoka/adapters';
 import { IPC, type AddResult, type Candidate, type AuditView, type BacklogRow, type BacklogView, type BuildView, type CheckoutCandidate, type JiraTokenState, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
 
 // One process owns the store and background work (A6).
@@ -169,6 +169,7 @@ async function workItem(id: string): Promise<WorkItemView | undefined> {
     ...(r.findings && !readPlan(r.findings) ? { note: r.findings } : {}),
   }));
   const planned = item && item.planState !== 'none' ? getCtx().service.planOf(id) : undefined;
+  const unfinished = buildToContinue(st.runsForWorkItem(id));
   const live = st.runsForWorkItem(id).filter((r) => r.status === 'running').pop();
   const ticket = item?.ticket && isIssueItem(item) ? await ticketView(item.ticket.key) : undefined;
   const lastRepo = builds.length ? st.runsForWorkItem(id).filter((r) => r.kind === 'implement' && r.repo).pop()?.repo : undefined;
@@ -183,7 +184,7 @@ async function workItem(id: string): Promise<WorkItemView | undefined> {
   const resolveNote = lastResolve && lastResolve.status !== 'running' && !resolution
     ? (lastResolve.status === 'complete' ? lastResolve.findings?.trim() : lastResolve.status === 'stopped' ? undefined : `The run ${lastResolve.status}${lastResolve.findings?.trim() ? `: ${lastResolve.findings.trim()}` : '.'}`) || undefined
     : undefined;
-  return { row, reviews: reviewDraftViews(st.draftsForWorkItem(id)), replies: replyDraftViews(st.draftsForWorkItem(id)), builds, history: runHistory(st.runsForWorkItem(id)), ...(planned ? { plan: { ...planned.plan, waiting: item!.planState === 'awaiting_approval' } } : {}), ...(pr ? { prUrl: pr.url } : {}), ...(addressNote ? { addressNote } : {}), ...(resolution && lastResolve?.finishedAt ? { resolution: { at: lastResolve.finishedAt, result: resolution } } : {}), ...(resolveNote ? { resolveNote } : {}), ...(live ? { active: { runId: live.id, kind: live.kind, startedAt: live.startedAt } } : {}), ...(ticket ? { ticket } : {}), ...(buildRepos ? { buildRepos } : {}) };
+  return { row, reviews: reviewDraftViews(st.draftsForWorkItem(id)), replies: replyDraftViews(st.draftsForWorkItem(id)), builds, history: runHistory(st.runsForWorkItem(id)), canContinue: !!unfinished && fs.existsSync(unfinished.checkoutPath), ...(planned ? { plan: { ...planned.plan, waiting: item!.planState === 'awaiting_approval' } } : {}), ...(pr ? { prUrl: pr.url } : {}), ...(addressNote ? { addressNote } : {}), ...(resolution && lastResolve?.finishedAt ? { resolution: { at: lastResolve.finishedAt, result: resolution } } : {}), ...(resolveNote ? { resolveNote } : {}), ...(live ? { active: { runId: live.id, kind: live.kind, startedAt: live.startedAt } } : {}), ...(ticket ? { ticket } : {}), ...(buildRepos ? { buildRepos } : {}) };
 }
 
 /**
@@ -293,6 +294,10 @@ app.whenReady().then(() => {
     const repo = chosen ?? (repos.length === 1 ? repos[0] : undefined); // with one repository there is nothing to choose
     if (repo !== undefined && !repos.includes(String(repo))) return { ok: false, error: `${String(repo)} is not one of your repositories. Add it in Settings.` };
     const r = await getCtx().service.startBuild(String(workItemId), repo ? { repo } : {});
+    return r.ok ? { ok: true, notes: r.notes } : { ok: false, error: r.error };
+  });
+  ipcMain.handle(IPC.continueBuild, async (_e, workItemId: string) => {
+    const r = await getCtx().service.continueBuild(String(workItemId));
     return r.ok ? { ok: true, notes: r.notes } : { ok: false, error: r.error };
   });
   ipcMain.handle(IPC.approvePlan, async (_e, workItemId: string, note?: string) => {
@@ -439,7 +444,7 @@ app.whenReady().then(() => {
       const byId = new Map(runs.map((r) => [r.id, r]));
       const requested = (Array.isArray(runIds) ? runIds.map(String) : []).flatMap((id) => {
         const r = byId.get(id);
-        if (!r || !r.checkoutPath || !r.finishedAt) return [];
+        if (!r || !r.checkoutPath || !r.finishedAt || handedOn(r, runs)) return [];
         return [{ runId: r.id, repo: r.repo ?? '', branch: r.branch, checkoutPath: r.checkoutPath, finishedAt: r.finishedAt, reason: 'old' as const }];
       });
       const cleanerCfg = { repoDirs: settings.repos, git: execCommand('git', 120_000), folderExists: (p: string) => fs.existsSync(p) };

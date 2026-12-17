@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { GitPullRequest, Hammer, Square } from 'lucide-react';
+import { GitPullRequest, Hammer, Play, Square } from 'lucide-react';
 import { projectOfKey } from '@jidoka/core/ticket-keys';
 import { api } from '@/lib/api';
 import { GRADE_TONE } from '@/lib/attention';
@@ -107,18 +107,23 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
                 {latest?.status === 'complete' && !latest.prUrl && /could not open the pull request/.test(latest.note ?? '') && (
                   <div><Button variant="primary" size="sm" disabled={busy} onClick={() => void act(() => api.retryPullRequest(view.row.id))}><GitPullRequest className="size-4" /> Open the pull request</Button></div>
                 )}
-                {latest?.branch && latest.status !== 'blocked' && <p className="text-xs text-muted-foreground">Branch <span className="font-mono">{latest.branch}</span> was left in your clone and is not reused.</p>}
+                {latest?.branch && latest.status !== 'blocked' && (
+                  <p className="text-xs text-muted-foreground">{view.canContinue
+                    ? <>Continue keeps what was done on <span className="font-mono">{latest.branch}</span> and finishes it. Start over leaves that branch alone and uses a new one.</>
+                    : <>Branch <span className="font-mono">{latest.branch}</span> was left in your clone and is not reused.</>}</p>
+                )}
                 {t && !t.error && (
                   <>
                     {repos?.length === 0 && <p className="text-sm text-muted-foreground">Add the repository this ticket is about in Settings, then build it here.</p>}
                     <div className="flex flex-wrap items-center gap-2">
+                      {view.canContinue && <Button variant="primary" size="sm" disabled={busy} onClick={() => void act(() => api.continueBuild(view.row.id))}><Play className="size-4" /> Continue</Button>}
                       {repos && repos.length > 1 && (
                         <select aria-label="Repository to build in" value={repo ?? ''} onChange={(e) => setPicked(e.target.value)} className="h-8 max-w-64 rounded-lg border border-border bg-muted/50 px-2 text-sm focus-visible:outline-2 focus-visible:outline-primary">
                           <option value="" disabled>Choose a repository</option>
                           {repos.map((r) => <option key={r} value={r}>{r}</option>)}
                         </select>
                       )}
-                      <Button variant="primary" size="sm" disabled={busy || (!!repos && !repo)} onClick={build}><Hammer className="size-4" /> {view.plan ? 'Build the approved plan' : latest && latest.status !== 'blocked' ? 'Build again' : 'Build this ticket'}</Button>
+                      <Button {...(view.canContinue ? {} : { variant: 'primary' as const })} size="sm" disabled={busy || (!!repos && !repo)} onClick={build}><Hammer className="size-4" /> {view.canContinue ? 'Start over' : view.plan ? 'Build the approved plan' : latest && latest.status !== 'blocked' ? 'Build again' : 'Build this ticket'}</Button>
                     </div>
                     <p className="text-xs text-muted-foreground">Works in its own checkout{repos?.length === 1 ? ` of ${repo}` : ''} on a new branch, then opens a draft pull request. If a wrong guess would be costly, it stops with a plan for you first. Nothing is merged or marked ready for you.</p>
                   </>

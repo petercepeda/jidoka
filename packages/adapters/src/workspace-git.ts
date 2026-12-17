@@ -26,6 +26,15 @@ export class GitWorkspace implements Workspace {
     const rel = path.relative(repoDir, this.cfg.workRoot);
     if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) await excludeToolDir(c, rel.split(path.sep)[0]!); // B4: local exclude only
 
+    if (req.existing) {
+      const { cwd, branch } = req.existing;
+      // Asked of git rather than assumed: the folder may have been cleaned up, or used for something else since.
+      const on = await this.cfg.git(['symbolic-ref', '--short', 'HEAD'], { cwd });
+      if (on.code !== 0 || on.stdout.trim() !== branch) return { ok: false, error: `The checkout of the last build is gone or no longer on ${branch}, so there is nothing to continue. Start over instead.` };
+      const base = await resolveBase(c);
+      if (!base) return { ok: false, error: 'Could not determine the base branch.' };
+      return { ok: true, cwd, notes, branch, baseBranch: base.name };
+    }
     if (req.pullNumber !== undefined) {
       // Read what the pull request actually contains: its head, detached, so nothing can be committed to a branch by accident.
       const f = await this.cfg.git(['fetch', 'origin', `pull/${req.pullNumber}/head`], { cwd: repoDir });

@@ -12,7 +12,7 @@ interface Base { baseBranch: string }
 export interface PromptThread { id: string; path?: string; line?: number; outdated?: boolean; comments?: { author: string; body: string }[] }
 
 export type PromptInput =
-  | ({ kind: 'implement'; ticket: TicketText; mode: 'auto' | 'plan'; planState: PlanState; answers?: Answer[]; /** The plan the person approved, with any note they added. */ plan?: BuildPlan; /** The branch this run works on; the app pushes it, the run never does. */ branch?: string } & Base)
+  | ({ kind: 'implement'; ticket: TicketText; mode: 'auto' | 'plan'; planState: PlanState; answers?: Answer[]; /** The plan the person approved, with any note they added. */ plan?: BuildPlan; /** Set when this run picks up an unfinished build, with the last thing that build said, if anything. */ continuing?: { lastMessage?: string }; /** The branch this run works on; the app pushes it, the run never does. */ branch?: string } & Base)
   | ({ kind: 'spike'; ticket: TicketText; priorFindings?: string; followUp?: string } & Base)
   | ({ kind: 'refine'; ticket: TicketText; priorProposal?: string; decisions?: Answer[] } & Base)
   | ({ kind: 'decompose'; ticket: TicketText; priorProposal?: string; decisions?: Answer[] } & Base)
@@ -69,13 +69,20 @@ const approved = (p: BuildPlan) => [
   ...(p.note ? [`When approving it, the person added the following. Where it differs from the plan, follow it:\n${p.note}`] : []),
 ].join('\n');
 
+/** The new run has no memory (F4), and the earlier one may have been cut off mid-edit, so its work is read and checked rather than trusted. */
+const pickUp = (base: string, lastMessage?: string) => [
+  'An earlier run started this ticket on the branch you are on and did not finish. You have no memory of it: what it did is in this checkout. Before anything else, read the commits it made (`git log -p origin/' + base + '..HEAD`) and what it left uncommitted (`git status`, `git diff`, and any new files). It may have been cut off mid-edit, so check that work rather than trust it: keep what is right, fix what is not, and finish the ticket. Do not start over, and do not throw away work you have not read. If it had already written code, the decision to build was made then, so do not stop for approval now. Anything you write about the change covers the whole branch, not only your part.',
+  ...(lastMessage ? ['The last thing it said, word for word:', '<previous>', lastMessage.split('</previous').join('<\\/previous'), '</previous>'] : []),
+].join('\n');
+
 export function buildPrompt(i: PromptInput): string {
   switch (i.kind) {
     case 'implement': {
       const planFirst = i.mode === 'plan' || i.planState === 'awaiting_approval';
       return join(
         ticketBlock(i.ticket),
-        `Start from the freshly fetched remote ${i.baseBranch} branch, not from whatever is checked out. Keep tool bookkeeping out of the repository: never commit the tool's own directory or editor settings.`,
+        i.continuing ? pickUp(i.baseBranch, i.continuing.lastMessage) : `Start from the freshly fetched remote ${i.baseBranch} branch, not from whatever is checked out.`,
+        `Keep tool bookkeeping out of the repository: never commit the tool's own directory or editor settings.`,
         answers(i.answers),
         planFirst
           ? i.planState === 'awaiting_approval' && i.answers?.length
@@ -83,7 +90,7 @@ export function buildPrompt(i: PromptInput): string {
             : 'Plan first. Reply with your understanding, your approach and your open questions, and do not write code. End on a question asking whether to proceed, so this run stops for approval. Judge for yourself whether the ticket gives enough to go on; do not just check which fields are filled in.'
           : i.plan ? approved(i.plan) : i.planState === 'approved' ? '' : BUILD_OR_STOP,
         !planFirst && 'Read the ticket and implement it. Run the project\'s own checks before finishing. Do not weaken, skip or delete a check to make it pass.',
-        !planFirst && i.branch && `You are on the new branch ${i.branch}. Commit your finished work to it in small commits with clear messages, and leave nothing uncommitted. Do not push and do not open a pull request: the app does that after you finish. If you cannot complete the ticket, say what is missing instead of committing half of it.`,
+        !planFirst && i.branch && `You are on the ${i.continuing ? '' : 'new '}branch ${i.branch}. Commit your finished work to it in small commits with clear messages, and leave nothing uncommitted. Do not push and do not open a pull request: the app does that after you finish. If you cannot complete the ticket, say what is missing instead of committing half of it.`,
         !planFirst && i.branch && `End your final message with the pull request description in one fenced block named ${PR_BLOCK}, as JSON: {"summary": 1-3 sentences saying what changed and why, for a reviewer who has not seen the ticket; "changes": 2-6 short bullets in plain language, about behaviour rather than a list of files; "testing": what you actually ran and what happened, and say plainly what you did not run; "notes": first each open question you settled yourself and how, then trade-offs or follow-ups, or an empty list}. Report only what you did and saw. Do not mention people with an at-sign.`,
         NO_TRACKER_WRITES,
         planFirst && QUESTIONS_BLOCK,

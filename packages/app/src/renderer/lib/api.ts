@@ -17,7 +17,7 @@ function browserDemo(): JidokaApi {
     loadSampleData: async () => inbox(),
     workItem: async (id) => {
       const row = inbox().find((r) => r.id === id);
-      return row ? { row, reviews: reviewDraftViews(d.drafts.filter((x) => x.workItemId === id)), builds: [], history: runHistory(d.runs.filter((x) => x.workItemId === id)), replies: [] } : undefined;
+      return row ? { row, reviews: reviewDraftViews(d.drafts.filter((x) => x.workItemId === id)), builds: [], canContinue: false, history: runHistory(d.runs.filter((x) => x.workItemId === id)), replies: [] } : undefined;
     },
     sendReview: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
     discardDraft: async () => {},
@@ -27,6 +27,7 @@ function browserDemo(): JidokaApi {
     listBacklog: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
     addItem: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
     startBuild: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
+    continueBuild: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
     approvePlan: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
     dismissPlan: async () => {},
     retryPullRequest: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
