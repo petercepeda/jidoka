@@ -184,3 +184,10 @@ test('reusing a built-in id replaces it outright', () => {
   assert.equal(r.checks.filter((c) => c.id === 'why').length, 1);
   assert.equal(r.checks.find((c) => c.id === 'why')!.title, 'Custom why');
 });
+test('readiness order runs either way: ties keep the tracker\'s order, and a ticket with no score is last in both', () => {
+  const t = (id: string, score?: number) => ({ id, readiness: score === undefined ? {} : { score } });
+  const list = [t('none'), t('mid', 50), t('top', 90), t('mid2', 50), t('none2'), t('zero', 0)];
+  const ids = (first: 'lowest' | 'highest') => sortByReadiness(list, first).map((x) => x.id);
+  assert.deepEqual(ids('highest'), ['top', 'mid', 'mid2', 'zero', 'none', 'none2']);
+  assert.deepEqual(ids('lowest'), ['zero', 'mid', 'mid2', 'top', 'none', 'none2']);
+});

@@ -23,6 +23,7 @@
     "./resolution": "./src/resolution.ts",
     "./history": "./src/history.ts",
     "./ticket-keys": "./src/ticket-keys.ts",
-    "./products": "./src/products.ts"
+    "./products": "./src/products.ts",
+    "./scoring": "./src/scoring/audit.ts"
   }
 }

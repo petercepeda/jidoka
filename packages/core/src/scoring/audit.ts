@@ -53,11 +53,14 @@ export function auditTicket(ticket: Ticket, rubric: Rubric, ctx: AuditContext = 
 }
 
 /**
- * Queue order: worst readiness first. Hygiene never affects order (G1). Tickets with no readiness
+ * Queue order: worst readiness first, for grooming, or best first, for choosing what to build. Hygiene never affects order (G1). Tickets with no readiness
  * score (nothing could be decided) sort last: there is nothing to say about them.
  */
-export function sortByReadiness<T extends { readiness: DimensionScore }>(audits: T[]): T[] {
-  return [...audits].sort((a, b) => (a.readiness.score ?? 101) - (b.readiness.score ?? 101));
+export function sortByReadiness<T extends { readiness: { score?: number } }>(audits: readonly T[], first: 'lowest' | 'highest' = 'lowest'): T[] {
+  const last = first === 'lowest' ? Infinity : -Infinity;
+  const sign = first === 'lowest' ? 1 : -1;
+  // Equal scores keep the order they came in, which is the tracker's own.
+  return [...audits].sort((a, b) => { const x = a.readiness.score ?? last, y = b.readiness.score ?? last; return x === y ? 0 : sign * (x - y); });
 }
 
 /** Containers are not work: every readiness question is asked of their children (G8). Filter after the search. */
