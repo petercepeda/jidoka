@@ -1,5 +1,5 @@
 import type { PullRequestRef, Forge } from './forge.js';
-import type { Run, RunKind, WorkItem } from './model.js';
+import type { Run, RunKind, TicketRef, WorkItem } from './model.js';
 import { newId } from './model.js';
 import { RunGuard, resolvePermissionMode, type AgentHandle, type AgentRunner, type PermissionMode } from './agent.js';
 import { buildPrompt } from './prompts/build.js';
@@ -10,7 +10,7 @@ import { flagOffDiff, parseDiffLines } from './diff-lines.js';
 import { closingResult, outcomePatch, parseStream } from './runs.js';
 import type { Store } from './store.js';
 import type { TicketProvider } from './tickets.js';
-import { parseAgentPr, renderPrBody, type PrFacts } from './pr-description.js';
+import { parseAgentPr, renderPrBody, type PrFacts, type PrTicket } from './pr-description.js';
 import { parseReplies, serializeReplies, type ReplyDraftContent } from './replies.js';
 import { parseResolution, serializeResolution } from './resolution.js';
 
@@ -59,6 +59,7 @@ export interface RunServiceDeps {
 export type StartResult = { ok: true; runId: string; workItemId: string; notes: string[]; done: Promise<void> } | { ok: false; error: string };
 
 const GITHUB = 'github';
+const JIRA = 'jira';
 
 /** Accepts a pull request URL or "owner/repo#number". Anything else is not a pull request reference. */
 export function parsePullRequestRef(text: string): PullRequestRef | undefined {
@@ -75,12 +76,19 @@ export function parseIssueRef(text: string): IssueRef | undefined {
   return m ? { repo: m[1]!, number: Number(m[2]), url: `https://github.com/${m[1]}/issues/${m[2]}` } : undefined;
 }
 export const issueKey = (r: Pick<IssueRef, 'repo' | 'number'>) => `${r.repo}#${r.number}`;
-/** A work item that came from an issue, as opposed to one made by reviewing a pull request. */
-export const isIssueItem = (w: Pick<WorkItem, 'ticket'>) => !!w.ticket?.url?.includes('/issues/');
-export const branchFor = (number: number, title: string) => {
+/** A work item that came from an issue or a Jira ticket, as opposed to one made by reviewing a pull request. */
+export const isIssueItem = (w: Pick<WorkItem, 'ticket'>) => w.ticket?.provider === JIRA || !!w.ticket?.url?.includes('/issues/');
+/** Named after the issue number or the ticket key, so the branch leads back to the ticket. */
+export const branchFor = (id: number | string, title: string) => {
   const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/g, '');
-  return `jidoka/${number}${slug ? `-${slug}` : ''}`;
+  return `jidoka/${id}${slug ? `-${slug}` : ''}`;
 };
+/** What a build needs to know from the ticket's key. A GitHub issue names its repository; a Jira ticket does not. */
+function buildTarget(t: TicketRef): { repo?: string; id: number | string; pr: PrTicket } | undefined {
+  if (t.provider === JIRA) return { id: t.key, pr: { key: t.key, ...(t.url ? { url: t.url } : {}) } };
+  const m = /^(.+)#(\d+)$/.exec(t.key);
+  return m ? { repo: m[1]!, id: Number(m[2]), pr: { number: Number(m[2]) } } : undefined;
+}
 export const prKey = (r: Pick<PullRequestRef, 'repo' | 'number'>) => `${r.repo}#${r.number}`;
 
 /** Starts and settles runs, and turns a finished review run into a draft. One place owns this (A6). */
@@ -327,32 +335,42 @@ export class RunService {
     return { ok: true, runId, workItemId, notes, done };
   }
 
-  /** Reads an issue, and files it as a work item. Idempotent: the same issue is one work item (A5). */
-  async importIssue(ref: IssueRef): Promise<{ ok: true; workItemId: string; existed: boolean } | { ok: false; error: string }> {
+  importIssue(ref: IssueRef): ReturnType<RunService['importTicket']> { return this.importTicket({ provider: GITHUB, key: issueKey(ref), url: ref.url }); }
+
+  /** Reads an issue or ticket, and files it as a work item. Idempotent: the same ticket is one work item (A5). */
+  async importTicket(ref: TicketRef): Promise<{ ok: true; workItemId: string; existed: boolean } | { ok: false; error: string }> {
     const { store, tickets } = this.d;
     if (!tickets) return { ok: false, error: 'No ticket source is connected.' };
-    const key = issueKey(ref);
-    const existing = store.findWorkItemByTicket(GITHUB, key);
+    const existing = store.findWorkItemByTicket(ref.provider, ref.key);
     if (existing) return { ok: true, workItemId: existing.id, existed: true };
     let ticket;
-    try { ticket = await tickets.getTicket(key); } catch (e) { return { ok: false, error: `Could not read ${key}: ${(e as Error).message}` }; }
-    if (!ticket) return { ok: false, error: `Issue ${key} was not found, or you do not have access to it.` };
+    try { ticket = await tickets.getTicket(ref.key); } catch (e) { return { ok: false, error: `Could not read ${ref.key}: ${(e as Error).message}` }; }
+    if (!ticket) return { ok: false, error: `${ref.key} was not found, or you do not have access to it.` };
+    // A Jira ticket that moved project still answers to its old key. It is filed under the one it has now, once.
+    const key = ref.provider === JIRA ? ticket.key : ref.key;
+    const moved = store.findWorkItemByTicket(ref.provider, key);
+    if (moved) return { ok: true, workItemId: moved.id, existed: true };
+    const url = ref.url ?? ticket.url;
     const id = newId('wi', this.now());
-    store.createWorkItem({ id, title: ticket.title, ticket: { provider: GITHUB, key, url: ref.url }, createdAt: this.now().toISOString() });
+    store.createWorkItem({ id, title: ticket.title, ticket: { provider: ref.provider, key, ...(url ? { url } : {}) }, createdAt: this.now().toISOString() });
     this.d.onChange?.();
     return { ok: true, workItemId: id, existed: false };
   }
 
-  /** Implements the work item's issue on its own branch, then pushes and opens a DRAFT pull request (C1). */
-  async startBuild(workItemId: string): Promise<StartResult> {
+  /**
+   * Implements the work item's ticket on its own branch, then pushes and opens a DRAFT pull request (C1).
+   * `repo` is where to build a Jira ticket, which does not say; a GitHub issue is always built in its own repository.
+   */
+  async startBuild(workItemId: string, opts: { repo?: string } = {}): Promise<StartResult> {
     const { store, tickets, forge } = this.d;
     const item = store.getWorkItem(workItemId);
-    if (!item?.ticket || !isIssueItem(item)) return { ok: false, error: 'This work item has no issue to build from.' };
+    if (!item?.ticket || !isIssueItem(item)) return { ok: false, error: 'This work item has no issue or ticket to build from.' };
     if (!tickets) return { ok: false, error: 'No ticket source is connected.' };
     const key = item.ticket.key;
-    const m = /^(.+)#(\d+)$/.exec(key);
-    if (!m) return { ok: false, error: `Unrecognised ticket key ${key}.` };
-    const repo = m[1]!, number = Number(m[2]);
+    const target = buildTarget(item.ticket);
+    if (!target) return { ok: false, error: `Unrecognised ticket key ${key}.` };
+    const repo = target.repo ?? opts.repo;
+    if (!repo) return { ok: false, error: `Choose the repository to build ${key} in.` };
     if (!this.guard.tryAcquire(workItemId, 'implement')) return { ok: false, error: 'A build is already running for this ticket.' };
     const fail = (error: string): StartResult => { this.guard.release(workItemId, 'implement'); return { ok: false, error }; };
 
@@ -361,16 +379,16 @@ export class RunService {
 
     let ticket;
     try { ticket = await tickets.getTicket(key); } catch (e) { return fail(`Could not read ${key}: ${(e as Error).message}`); }
-    if (!ticket) return fail(`Issue ${key} was not found, or you do not have access to it.`);
+    if (!ticket) return fail(`${key} was not found, or you do not have access to it.`);
 
     // A branch from an earlier build still holding unreviewed work is not ours to overwrite.
     const priorOpen = store.runsForWorkItem(workItemId).find((r) => r.kind === 'implement' && r.prUrl);
     if (priorOpen) return fail(`A pull request is already open for this ticket (${priorOpen.prUrl}).`);
 
     const runId = newId('run', this.now());
-    const ws = await this.d.workspace.prepare({ runId, kind: 'implement', repo, branch: branchFor(number, ticket.title) });
+    const ws = await this.d.workspace.prepare({ runId, kind: 'implement', repo, branch: branchFor(target.id, ticket.title) });
     if (!ws.ok) return fail(ws.error);
-    const branch = ws.branch ?? branchFor(number, ticket.title);
+    const branch = ws.branch ?? branchFor(target.id, ticket.title);
     const base = ws.baseBranch ?? 'main';
 
     store.insertRun({ id: runId, workItemId, kind: 'implement', status: 'running', startedAt: this.now().toISOString(), repo, branch, checkoutPath: ws.cwd, brief: `Build ${key}` });
@@ -389,7 +407,7 @@ export class RunService {
         ...(r.effectiveCwd ? { checkoutPath: r.effectiveCwd } : {}),
       });
       if (store.getRun(runId)?.status !== 'complete') return;
-      await this.publishBuild(runId, { repo, cwd: ws.cwd, branch, base, number, title: ticket.title, message: r.finalMessage });
+      await this.publishBuild(runId, { repo, cwd: ws.cwd, branch, base, ticket: target.pr, title: ticket.title, message: r.finalMessage });
     }).catch((e: unknown) => {
       try { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt: this.now().toISOString(), findings: `Bookkeeping failed: ${(e as Error).message}` }); } catch { /* store gone */ }
     }).finally(() => { this.handles.delete(runId); this.guard.release(workItemId, 'implement'); this.d.onChange?.(); });
@@ -401,7 +419,7 @@ export class RunService {
    * Pushes a finished build's branch and opens its DRAFT pull request. Safe to repeat: an empty branch opens
    * nothing, a pull request that already exists for the branch is adopted, and a push of pushed work is a no-op.
    */
-  private async publishBuild(runId: string, p: { repo: string; cwd: string; branch: string; base?: string; number: number; title: string; /** The agent's closing message, which may carry its description of the change. */ message?: string }): Promise<void> {
+  private async publishBuild(runId: string, p: { repo: string; cwd: string; branch: string; base?: string; ticket: PrTicket; title: string; /** The agent's closing message, which may carry its description of the change. */ message?: string }): Promise<void> {
     const { store, forge } = this.d;
     const say = (findings: string): void => { store.updateRun(runId, { findings, findingsCapturedAt: this.now().toISOString() }); };
     if (!this.d.workspace.publish) return say('This workspace cannot publish, so the branch stays local.');
@@ -413,7 +431,7 @@ export class RunService {
       store.updateRun(runId, { prUrl: found.value.url, effectiveRepo: p.repo, effectiveBranch: p.branch, findings: '' });
       return;
     }
-    const body = renderPrBody({ number: p.number, title: p.title, ...(parseAgentPr(p.message) ? { agent: parseAgentPr(p.message)! } : {}), ...(pub.facts ? { facts: pub.facts } : {}) });
+    const body = renderPrBody({ ...p.ticket, title: p.title, ...(parseAgentPr(p.message) ? { agent: parseAgentPr(p.message)! } : {}), ...(pub.facts ? { facts: pub.facts } : {}) });
     const opened = await forge.openPullRequest(p.repo, { head: p.branch, base: pub.base ?? p.base ?? 'main', title: p.title, body });
     if (!opened.ok) return say(`Pushed ${p.branch}, but could not open the pull request: ${opened.error}`);
     store.updateRun(runId, { prUrl: opened.ref.url, effectiveRepo: p.repo, effectiveBranch: p.branch, findings: '' });
@@ -428,14 +446,14 @@ export class RunService {
     if (!run) return { ok: false, error: 'There is no finished build to open a pull request from.' };
     if (run.prUrl) return { ok: true, url: run.prUrl };
     if (!tickets) return { ok: false, error: 'No ticket source is connected.' };
-    const m = /^(.+)#(\d+)$/.exec(item.ticket.key);
-    if (!m || !run.repo) return { ok: false, error: `Unrecognised ticket key ${item.ticket.key}.` };
+    const target = buildTarget(item.ticket);
+    if (!target || !run.repo) return { ok: false, error: `Unrecognised ticket key ${item.ticket.key}.` };
     if (!this.guard.tryAcquire(workItemId, 'implement')) return { ok: false, error: 'A build is running for this ticket.' };
     try {
       let ticket;
       try { ticket = await tickets.getTicket(item.ticket.key); } catch (e) { return { ok: false, error: `Could not read ${item.ticket.key}: ${(e as Error).message}` }; }
-      if (!ticket) return { ok: false, error: `Issue ${item.ticket.key} was not found, or you do not have access to it.` };
-      await this.publishBuild(run.id, { repo: run.repo, cwd: run.checkoutPath!, branch: (run.effectiveBranch ?? run.branch)!, number: Number(m[2]), title: ticket.title });
+      if (!ticket) return { ok: false, error: `${item.ticket.key} was not found, or you do not have access to it.` };
+      await this.publishBuild(run.id, { repo: run.repo, cwd: run.checkoutPath!, branch: (run.effectiveBranch ?? run.branch)!, ticket: target.pr, title: ticket.title });
       const after = store.getRun(run.id);
       return after?.prUrl ? { ok: true, url: after.prUrl } : { ok: false, error: after?.findings || 'The pull request did not open.' };
     } finally { this.guard.release(workItemId, 'implement'); this.d.onChange?.(); }

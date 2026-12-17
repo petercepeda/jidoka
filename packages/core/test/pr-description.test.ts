@@ -36,6 +36,14 @@ test('with no agent description the body is built from the counted facts and say
   assert.ok(!/## Notes/.test(body));
   assert.match(renderPrBody({ number: 7, title: 'T' }), /Closes #7/);
 });
+test('a ticket kept outside GitHub is linked, never "closed", and the disclosure names it', () => {
+  const url = 'https://example.atlassian.net/browse/DEMO-12';
+  const body = renderPrBody({ key: 'DEMO-12', url, title: 'Add CSV export' });
+  assert.match(body, /Implements DEMO-12: Add CSV export\.\n\nTicket: \[DEMO-12\]\(https:\/\/example\.atlassian\.net\/browse\/DEMO-12\)/);
+  assert.ok(!/closes|#/i.test(body.replace(/^## /gm, '')), body);
+  assert.match(body, /Written by an AI agent from ticket DEMO-12 and/);
+  assert.match(renderPrBody({ key: 'DEMO-12', title: 'T' }), /\n\nTicket: DEMO-12\n/);
+});
 test('many files are listed up to eight and the rest counted', () => {
   const files = Array.from({ length: 11 }, (_, i) => ({ path: `f${i}.ts`, additions: 1, deletions: 0 }));
   assert.match(renderPrBody({ number: 1, title: 'T', facts: { commits: [], files } }), /11 files changed \(\+11 −0\).*and 3 more/);

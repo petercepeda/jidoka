@@ -39,8 +39,11 @@ export function parseAgentPr(message: string | undefined): AgentPr | undefined {
   } catch { return undefined; }
 }
 
-export const prDisclosure = (issueNumber: number) =>
-  `_Written by an AI agent from issue #${issueNumber} and opened as a draft. A person reviews it before it is merged._`;
+/** What the pull request answers: a GitHub issue, which merging closes, or a ticket kept elsewhere, which it can only link to. */
+export type PrTicket = { number: number } | { key: string; url?: string };
+
+export const prDisclosure = (from: number | string) =>
+  `_Written by an AI agent from ${typeof from === 'number' ? `issue #${from}` : `ticket ${from}`} and opened as a draft. A person reviews it before it is merged._`;
 
 const bullets = (items: string[]) => items.map((i) => `- ${i}`).join('\n');
 
@@ -53,17 +56,20 @@ function countLine(files: PrFacts['files']): string | undefined {
   return `_${files.length} file${files.length === 1 ? '' : 's'} changed (+${add} −${del}): ${shown}${more}_`;
 }
 
-export function renderPrBody(i: { number: number; title: string; agent?: AgentPr; facts?: PrFacts }): string {
+export function renderPrBody(i: PrTicket & { title: string; agent?: AgentPr; facts?: PrFacts }): string {
+  const name = 'number' in i ? `#${i.number}` : i.key;
+  // "Closes" means something to GitHub only for its own issues. Written about any other ticket it would promise what nobody does.
+  const link = 'number' in i ? `Closes #${i.number}` : `Ticket: ${i.url ? `[${i.key}](${i.url})` : i.key}`;
   const a = i.agent;
   const changes = a?.changes.length ? a.changes : (i.facts?.commits ?? []).slice(0, 6).map((c) => one(c, 200));
   const counts = i.facts ? countLine(i.facts.files) : undefined;
   const makeup = i.facts ? renderComposition(i.facts.files) : '';
   const testing = a?.testing.length ? bullets(a.testing) : 'Not reported. Nothing here says the checks were run, so run them before marking this ready.';
   return [
-    `## Summary\n\n${a?.summary ?? `Implements #${i.number}: ${one(i.title, 200)}.`}\n\nCloses #${i.number}`,
+    `## Summary\n\n${a?.summary ?? `Implements ${name}: ${one(i.title, 200)}.`}\n\n${link}`,
     (changes.length || counts || makeup) && `## Changes\n\n${[changes.length ? bullets(changes) : '', makeup, counts ?? ''].filter(Boolean).join('\n\n')}`,
     `## Testing\n\n${testing}`,
     a?.notes.length ? `## Notes\n\n${bullets(a.notes)}` : '',
-    `---\n\n${prDisclosure(i.number)}`,
+    `---\n\n${prDisclosure('number' in i ? i.number : i.key)}`,
   ].filter(Boolean).join('\n\n');
 }
