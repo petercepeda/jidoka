@@ -14,6 +14,7 @@ import { HistoryPanel } from './history-panel';
 import { TicketPanel } from './ticket-panel';
 import { MakeupCard } from './makeup-card';
 import { ConflictsCard } from './conflicts-card';
+import { ChecksCard } from './checks-card';
 import { Card, CardBody, CardHeader, CardTitle } from './ui/card';
 
 const Stat = ({ label, value, hint, small }: { label: string; value: string; hint?: string; small?: boolean }) => (
@@ -38,12 +39,13 @@ export function Detail({ row }: { row: InboxRow }) {
   const [tab, setTab] = useState<Tab>('overview');
   const [openThreads, setOpenThreads] = useState<number>();
   const [conflicting, setConflicting] = useState(false);
-  useEffect(() => { setTab('overview'); setOpenThreads(undefined); setConflicting(false); }, [row.id]);
+  const [checksFailing, setChecksFailing] = useState(false);
+  useEffect(() => { setTab('overview'); setOpenThreads(undefined); setConflicting(false); setChecksFailing(false); }, [row.id]);
   const showReview = !!view && (!!view.prUrl || view.reviews.length > 0);
   // A dot means Jidoka is waiting on you. Counts are counted, not guessed.
   const failedBuild = view?.builds[0]?.status === 'failed' || (!!view?.builds[0]?.note && !view.builds[0].prUrl && view.builds[0].status === 'complete');
   const tabs: { id: Tab; label: string; dot?: boolean; count?: number }[] = [
-    { id: 'overview', label: 'Overview', dot: failedBuild || conflicting },
+    { id: 'overview', label: 'Overview', dot: failedBuild || conflicting || checksFailing },
     ...(showReview ? [{ id: 'review' as const, label: 'Review', dot: !!view?.reviews.some((r) => r.status === 'draft') }] : []),
     ...(view?.prUrl ? [{ id: 'comments' as const, label: 'Comments', dot: !!view.replies.some((r) => r.status === 'draft') || !!view.addressNote, ...(openThreads !== undefined ? { count: openThreads } : {}) }] : []),
     { id: 'history', label: 'History', dot: !!view?.history.some((r) => r.unopenedFailure) },
@@ -77,6 +79,7 @@ export function Detail({ row }: { row: InboxRow }) {
       <div role="tabpanel" id="panel-overview" aria-labelledby="tab-overview" hidden={tab !== 'overview'} className={`flex-col gap-4 ${tab === 'overview' ? 'flex' : 'hidden'}`}>
         {view && <TicketPanel view={view} refresh={() => void refresh()} />}
         {view?.prUrl && <ConflictsCard view={view} refresh={() => void refresh()} onConflicting={setConflicting} />}
+        {view?.prUrl && <ChecksCard key={row.id} view={view} refresh={() => void refresh()} onFailing={setChecksFailing} />}
 
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <Stat label="Spent" value={usd(row.usage?.costUsd)} hint={row.usage ? undefined : 'not recorded'} />

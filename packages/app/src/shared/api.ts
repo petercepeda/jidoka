@@ -4,6 +4,8 @@ import type { ReviewDraftContent, ReviewDraftView, SendReviewResult } from '@jid
 import type { ReplyDraftContent, ReplyDraftView, SendRepliesResult } from '@jidoka/core/replies';
 import type { Composition } from '@jidoka/core/composition';
 import type { Resolution } from '@jidoka/core/resolution';
+import type { FixReport } from '@jidoka/core/check-fixes';
+import type { CheckSummary } from '@jidoka/core';
 import type { HistoryRow } from '@jidoka/core/history';
 import type { BuildPlan } from '@jidoka/core/plan';
 
@@ -22,6 +24,8 @@ export interface BuildView { runId: string; status: RunStatus; startedAt: string
 export interface ActiveRun { runId: string; kind: RunKind; startedAt: string }
 /** One unresolved conversation on the pull request, with the words in it. */
 export interface ThreadView { id: string; path?: string; line?: number; outdated: boolean; /** Already answered in Jidoka: a reply is drafted, or posted. */ replied?: 'drafted' | 'posted'; comments: { author: string; body: string; createdAt: string }[] }
+/** The pull request's checks as GitHub has them now. */
+export type ChecksView = ({ ok: true } & CheckSummary) | { ok: false; error: string };
 export interface WorkItemView {
   row: InboxRow;
   reviews: ReviewDraftView[];
@@ -47,6 +51,10 @@ export interface WorkItemView {
   resolution?: { at: string; result: Resolution };
   /** How the last conflict-resolving run ended, when it pushed nothing. */
   resolveNote?: string;
+  /** What the last fix-checks run did about each failing check. */
+  fixes?: { at: string; result: FixReport };
+  /** What went wrong, when the last fix-checks run did not finish or could not push. */
+  fixNote?: string;
 }
 /** What a run did, in the live card's words. No log kept, and a log that could not be read, are different answers. */
 export type RunLogView = { kind: 'found'; lines: string[]; /** Only the end of a long log was read. */ truncated: boolean } | { kind: 'absent' } | { kind: 'unavailable'; error?: string };
@@ -109,6 +117,9 @@ export interface JidokaApi {
   reviewPullRequest(workItemId: string, prUrl: string): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
   /** What GitHub says about the pull request now: whether it still merges, and into what. */
   prStatus(workItemId: string): Promise<{ ok: true; state: 'open' | 'closed' | 'merged'; mergeable: 'mergeable' | 'conflicting' | 'unknown'; baseBranch: string } | { ok: false; error: string }>;
+  prChecks(workItemId: string): Promise<ChecksView>;
+  /** Fixes the failing checks on the pull request's branch and pushes the commits. */
+  fixChecks(workItemId: string): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
   resolveConflicts(workItemId: string): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
   /** The makeup of the pull request as it is on GitHub now, so it follows new commits. */
   prMakeup(workItemId: string): Promise<{ ok: true; makeup: Composition } | { ok: false; error: string }>;
@@ -143,4 +154,4 @@ export interface JidokaApi {
   onChange(cb: () => void): () => void;
 }
 
-export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', listBacklog: 'jidoka:list-backlog', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', continueBuild: 'jidoka:continue-build', approvePlan: 'jidoka:approve-plan', dismissPlan: 'jidoka:dismiss-plan', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', prStatus: 'jidoka:pr-status', resolveConflicts: 'jidoka:resolve-conflicts', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', openRun: 'jidoka:open-run', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', testJira: 'jidoka:test-jira', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;
+export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', listBacklog: 'jidoka:list-backlog', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', continueBuild: 'jidoka:continue-build', approvePlan: 'jidoka:approve-plan', dismissPlan: 'jidoka:dismiss-plan', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', prStatus: 'jidoka:pr-status', resolveConflicts: 'jidoka:resolve-conflicts', prChecks: 'jidoka:pr-checks', fixChecks: 'jidoka:fix-checks', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', openRun: 'jidoka:open-run', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', testJira: 'jidoka:test-jira', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;

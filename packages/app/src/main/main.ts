@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { activityLog, autoSendReplies, composition, readPlan, readResolution, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, buildInbox, buildToContinue, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
+import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, buildInbox, buildToContinue, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
 import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, handedOn, httpFetch, readTail, spawnProcess, trackedFiles } from '@jidoka/adapters';
 import { IPC, type AddResult, type Candidate, type AuditView, type BacklogRow, type BacklogView, type BuildView, type CheckoutCandidate, type JiraTokenState, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
 
@@ -184,7 +184,12 @@ async function workItem(id: string): Promise<WorkItemView | undefined> {
   const resolveNote = lastResolve && lastResolve.status !== 'running' && !resolution
     ? (lastResolve.status === 'complete' ? lastResolve.findings?.trim() : lastResolve.status === 'stopped' ? undefined : `The run ${lastResolve.status}${lastResolve.findings?.trim() ? `: ${lastResolve.findings.trim()}` : '.'}`) || undefined
     : undefined;
-  return { row, reviews: reviewDraftViews(st.draftsForWorkItem(id)), replies: replyDraftViews(st.draftsForWorkItem(id)), builds, history: runHistory(st.runsForWorkItem(id)), canContinue: !!unfinished && fs.existsSync(unfinished.checkoutPath), ...(planned ? { plan: { ...planned.plan, waiting: item!.planState === 'awaiting_approval' } } : {}), ...(pr ? { prUrl: pr.url } : {}), ...(addressNote ? { addressNote } : {}), ...(resolution && lastResolve?.finishedAt ? { resolution: { at: lastResolve.finishedAt, result: resolution } } : {}), ...(resolveNote ? { resolveNote } : {}), ...(live ? { active: { runId: live.id, kind: live.kind, startedAt: live.startedAt } } : {}), ...(ticket ? { ticket } : {}), ...(buildRepos ? { buildRepos } : {}) };
+  const lastFix = st.runsForWorkItem(id).filter((r) => r.kind === 'fix_checks').pop();
+  const fixes = lastFix?.status === 'complete' ? readFixes(lastFix.findings) : undefined;
+  const fixNote = lastFix && lastFix.status !== 'running' && lastFix.status !== 'stopped' && !fixes
+    ? (lastFix.status === 'complete' ? lastFix.findings?.trim() : `The run ${lastFix.status}${lastFix.findings?.trim() ? `: ${lastFix.findings.trim()}` : '.'}`) || undefined
+    : undefined;
+  return { row, reviews: reviewDraftViews(st.draftsForWorkItem(id)), replies: replyDraftViews(st.draftsForWorkItem(id)), builds, history: runHistory(st.runsForWorkItem(id)), canContinue: !!unfinished && fs.existsSync(unfinished.checkoutPath), ...(planned ? { plan: { ...planned.plan, waiting: item!.planState === 'awaiting_approval' } } : {}), ...(pr ? { prUrl: pr.url } : {}), ...(addressNote ? { addressNote } : {}), ...(resolution && lastResolve?.finishedAt ? { resolution: { at: lastResolve.finishedAt, result: resolution } } : {}), ...(resolveNote ? { resolveNote } : {}), ...(fixes && lastFix?.finishedAt ? { fixes: { at: lastFix.finishedAt, result: fixes } } : {}), ...(fixNote ? { fixNote } : {}), ...(live ? { active: { runId: live.id, kind: live.kind, startedAt: live.startedAt } } : {}), ...(ticket ? { ticket } : {}), ...(buildRepos ? { buildRepos } : {}) };
 }
 
 /**
@@ -336,6 +341,18 @@ app.whenReady().then(() => {
   });
   ipcMain.handle(IPC.resolveConflicts, async (_e, workItemId: string) => {
     const r = await getCtx().service.startResolveConflicts(String(workItemId));
+    return r.ok ? { ok: true, notes: r.notes } : { ok: false, error: r.error };
+  });
+  ipcMain.handle(IPC.prChecks, async (_e, workItemId: string) => {
+    const c = getCtx();
+    const ref = c.service.prRef(String(workItemId));
+    if (!ref) return { ok: false, error: 'This work item has no pull request.' };
+    const r = await c.forge.checks(ref);
+    if (r.kind === 'found') return { ok: true, ...r.value };
+    return { ok: false, error: r.kind === 'absent' ? 'The checks could not be read: the pull request was not found, or you do not have access to it.' : `The checks could not be read${r.error ? `: ${r.error}` : ''}.` };
+  });
+  ipcMain.handle(IPC.fixChecks, async (_e, workItemId: string) => {
+    const r = await getCtx().service.startFixChecks(String(workItemId));
     return r.ok ? { ok: true, notes: r.notes } : { ok: false, error: r.error };
   });
   ipcMain.handle(IPC.prMakeup, async (_e, workItemId: string) => {
