@@ -21,3 +21,5 @@ export * from './diff-lines.js';
 export * from './composition.js';
 export * from './resolution.js';
 export * from './history.js';
+export * from './ticket-keys.js';
+export * from './ticket-router.js';

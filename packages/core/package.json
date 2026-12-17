@@ -21,6 +21,7 @@
     "./replies": "./src/replies.ts",
     "./composition": "./src/composition.ts",
     "./resolution": "./src/resolution.ts",
-    "./history": "./src/history.ts"
+    "./history": "./src/history.ts",
+    "./ticket-keys": "./src/ticket-keys.ts"
   }
 }
