@@ -2,6 +2,7 @@ import type { InboxRow } from '@jidoka/core/inbox';
 import type { Settings } from '@jidoka/core/settings';
 import type { ReviewDraftContent, ReviewDraftView, SendReviewResult } from '@jidoka/core/review';
 import type { ReplyDraftContent, ReplyDraftView, SendRepliesResult } from '@jidoka/core/replies';
+import type { Composition } from '@jidoka/core/composition';
 
 import type { RunKind, RunStatus } from '@jidoka/core/model';
 
@@ -73,6 +74,8 @@ export interface JidokaApi {
   retryPullRequest(workItemId: string): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
   /** Reviews the pull request a build opened, on the same work item. */
   reviewPullRequest(workItemId: string, prUrl: string): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
+  /** The makeup of the pull request as it is on GitHub now, so it follows new commits. */
+  prMakeup(workItemId: string): Promise<{ ok: true; makeup: Composition } | { ok: false; error: string }>;
   /** The pull request's unresolved comment threads, read live from GitHub. */
   listThreads(workItemId: string): Promise<{ ok: true; threads: ThreadView[] } | { ok: false; error: string }>;
   /** Works through the chosen threads on the pull request's own branch, pushes the commits, and drafts a reply per thread. */
@@ -99,4 +102,4 @@ export interface JidokaApi {
   onChange(cb: () => void): () => void;
 }
 
-export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;
+export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;

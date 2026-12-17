@@ -1,3 +1,5 @@
+import { renderComposition } from './composition.js';
+
 /**
  * The description of a pull request a build run opens. The agent writes the prose (what and why, what it
  * ran); software supplies what can be counted (files, lines, commits), so those numbers are never guessed (E1).
@@ -55,10 +57,11 @@ export function renderPrBody(i: { number: number; title: string; agent?: AgentPr
   const a = i.agent;
   const changes = a?.changes.length ? a.changes : (i.facts?.commits ?? []).slice(0, 6).map((c) => one(c, 200));
   const counts = i.facts ? countLine(i.facts.files) : undefined;
+  const makeup = i.facts ? renderComposition(i.facts.files) : '';
   const testing = a?.testing.length ? bullets(a.testing) : 'Not reported. Nothing here says the checks were run, so run them before marking this ready.';
   return [
     `## Summary\n\n${a?.summary ?? `Implements #${i.number}: ${one(i.title, 200)}.`}\n\nCloses #${i.number}`,
-    (changes.length || counts) && `## Changes\n\n${[changes.length ? bullets(changes) : '', counts ?? ''].filter(Boolean).join('\n\n')}`,
+    (changes.length || counts || makeup) && `## Changes\n\n${[changes.length ? bullets(changes) : '', makeup, counts ?? ''].filter(Boolean).join('\n\n')}`,
     `## Testing\n\n${testing}`,
     a?.notes.length ? `## Notes\n\n${bullets(a.notes)}` : '',
     `---\n\n${prDisclosure(i.number)}`,

@@ -18,6 +18,7 @@
     "./prompts": "./src/prompts/shared.ts",
     "./model": "./src/model.ts",
     "./runs": "./src/runs.ts",
-    "./replies": "./src/replies.ts"
+    "./replies": "./src/replies.ts",
+    "./composition": "./src/composition.ts"
   }
 }

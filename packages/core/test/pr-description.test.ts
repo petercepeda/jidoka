@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseAgentPr, prDisclosure, renderPrBody } from '../src/index.js';
+import { classify, composition, parseAgentPr, prDisclosure, renderComposition, renderPrBody } from '../src/index.js';
 
 const block = (o: unknown) => 'Done.\n```jidoka-pr\n' + JSON.stringify(o) + '\n```\n';
 
@@ -39,4 +39,31 @@ test('with no agent description the body is built from the counted facts and say
 test('many files are listed up to eight and the rest counted', () => {
   const files = Array.from({ length: 11 }, (_, i) => ({ path: `f${i}.ts`, additions: 1, deletions: 0 }));
   assert.match(renderPrBody({ number: 1, title: 'T', facts: { commits: [], files } }), /11 files changed \(\+11 −0\).*and 3 more/);
+});
+
+test('files are sorted into code, tests, config and docs from their paths; lockfiles are set apart', () => {
+  const kinds = (ps: string[]) => ps.map(classify);
+  assert.deepEqual(kinds(['src/a.ts', 'packages/app/src/x.tsx', 'a.test.ts', 'test/b.ts', 'package.json', 'tsconfig.base.json', '.github/workflows/ci.yml', 'vite.config.ts', 'README.md', 'docs/design.md', 'package-lock.json']),
+    ['code', 'code', 'tests', 'tests', 'config', 'config', 'config', 'config', 'docs', 'docs', 'lockfile']);
+});
+test('shares add up to exactly 100, a tiny share is never shown as nothing, and lockfiles do not skew it', () => {
+  const c = composition([
+    { path: 'a.ts', additions: 100, deletions: 0 }, { path: 'a.test.ts', additions: 100, deletions: 0 }, { path: 'package.json', additions: 100, deletions: 0 },
+    { path: 'package-lock.json', additions: 9000, deletions: 0 },
+  ]);
+  assert.equal(c.slices.reduce((n, s) => n + s.percent, 0), 100);
+  assert.equal(c.lockfileLines, 9000);
+  assert.equal(c.totalLines, 300);
+  const tiny = renderComposition([{ path: 'a.ts', additions: 999, deletions: 0 }, { path: 'README.md', additions: 1, deletions: 0 }]);
+  assert.match(tiny, /📝 Docs \| 1 \| 1 \| `█░{19}` <1%|📝 Docs \| 1 \| 1 \| `█░{19}` 0%/);
+  assert.equal(renderComposition([]), '');
+  assert.equal(renderComposition([{ path: 'package-lock.json', additions: 5, deletions: 0 }]), '');
+});
+test('the description shows the makeup as a table with bars, before the file list', () => {
+  const body = renderPrBody({ number: 1, title: 'T', facts: { commits: [], files: [{ path: 'src/a.ts', additions: 60, deletions: 0 }, { path: 'src/a.test.ts', additions: 30, deletions: 0 }, { path: 'package.json', additions: 10, deletions: 0 }] } });
+  assert.match(body, /\| Makeup \| Files \| Lines \| Share \|/);
+  assert.match(body, /🧩 Code \| 1 \| 60 \| `████████████░░░░░░░░` 60%/);
+  assert.match(body, /🧪 Tests \| 1 \| 30 \| `██████░░░░░░░░░░░░░░` 30%/);
+  assert.match(body, /⚙️ Config \| 1 \| 10 \| `██░░░░░░░░░░░░░░░░░░` 10%/);
+  assert.ok(body.indexOf('| Makeup') < body.indexOf('3 files changed'));
 });

@@ -6,6 +6,7 @@ import { buildPrompt } from './prompts/build.js';
 import { gradeRisk } from './risk/grade.js';
 import { resolveSensitiveList } from './risk/policy.js';
 import { parseReviewDraft, riskSnapshot, serializeReview } from './review.js';
+import { flagOffDiff, parseDiffLines } from './diff-lines.js';
 import { closingResult, outcomePatch, parseStream } from './runs.js';
 import type { Store } from './store.js';
 import type { TicketProvider } from './tickets.js';
@@ -36,7 +37,7 @@ export interface RunServiceDeps {
   store: Store;
   runner: AgentRunner;
   workspace: Workspace;
-  forge: Pick<Forge, 'getPullRequest' | 'changedFiles' | 'readFileAtBase' | 'openPullRequest' | 'findPullRequestByBranch' | 'unresolvedThreads'>;
+  forge: Pick<Forge, 'getPullRequest' | 'changedFiles' | 'readFileAtBase' | 'openPullRequest' | 'findPullRequestByBranch' | 'unresolvedThreads'> & Partial<Pick<Forge, 'pullRequestDiff'>>;
   /** Where tickets are read from. Absent means ticket work is unavailable, and the app says so. */
   tickets?: TicketProvider;
   allowedModes: readonly PermissionMode[];
@@ -135,7 +136,7 @@ export class RunService {
     this.handles.set(runId, handle);
 
     const notes = [...ws.notes, ...(mode.note ? [mode.note] : [])];
-    const done = handle.done.then((r) => {
+    const done = handle.done.then(async (r) => {
       const finishedAt = this.now().toISOString();
       if (r.startError) {
         store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt });
@@ -147,6 +148,9 @@ export class RunService {
         const final = store.getRun(runId);
         if (final?.status === 'complete' && final.findings?.trim()) {
           const { content } = parseReviewDraft(final.findings, { prRef, prTitle: pr.value.title, risk: riskSnapshot(risk) });
+          // A comment on a line the diff does not show would make GitHub refuse the whole review. If the diff cannot be read, nothing is guessed and nothing is flagged.
+          const diff = await forge.pullRequestDiff?.(prRef).catch(() => undefined);
+          if (diff?.kind === 'found') flagOffDiff(content, parseDiffLines(diff.value));
           // A newer review replaces the open drafts for this pull request, so they do not pile up. An empty one replaces nothing.
           if (content.summary || content.comments.length) {
             for (const d of store.draftsForWorkItem(workItemId)) if (d.kind === 'review' && d.status === 'draft') store.setDraftStatus(d.id, 'discarded');
@@ -229,7 +233,10 @@ export class RunService {
       // Pushed before the replies exist: a reply must never say "fixed" about code that is not on the branch.
       const pub = await this.d.workspace.publish({ repo: prRef.repo, cwd: ws.cwd, branch: head, continueBranch: head });
       if (!pub.ok) return say(pub.error);
-      const { replies, problems } = parseReplies(r.finalMessage, picked);
+      const parsed = parseReplies(r.finalMessage, picked);
+      // "Changed code" is a counted fact: it needs a commit pushed by this run. An agent that says it changed something when nothing was pushed is not believed.
+      const replies = parsed.replies.map((x) => (x.changed && pub.commits === 0 ? { ...x, changed: false } : x));
+      const problems = parsed.problems;
       const content: ReplyDraftContent = { prRef, prTitle: pr.value.title, branch: head, pushed: pub.commits, replies, problems };
       // A newer set replaces the open drafts for this pull request, so they do not pile up.
       for (const d of store.draftsForWorkItem(workItemId)) if (d.kind === 'reply' && d.status === 'draft') store.setDraftStatus(d.id, 'discarded');

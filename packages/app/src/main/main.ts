@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { autoSendReplies, DEFAULT_SETTINGS, GRADE_LABELS, RunService, auditTicket, buildRubric, isIssueItem, latestActivity, parseIssueRef, parseStream, SqliteStore, allowedModesFor, buildInbox, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, type Settings, type Store } from '@jidoka/core';
+import { autoSendReplies, composition, DEFAULT_SETTINGS, GRADE_LABELS, RunService, auditTicket, buildRubric, isIssueItem, latestActivity, parseIssueRef, parseStream, SqliteStore, allowedModesFor, buildInbox, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, type Settings, type Store } from '@jidoka/core';
 import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, execCommand, spawnProcess } from '@jidoka/adapters';
 import { IPC, type AddResult, type Candidate, type AuditView, type BuildView, type CheckoutCandidate, type TicketView, type WorkItemView } from '../shared/api';
 
@@ -220,6 +220,15 @@ app.whenReady().then(() => {
     if (r.kind === 'unavailable') return { ok: false, error: `Could not reach GitHub${r.error ? `: ${r.error}` : ''}.` };
     const replied = repliedThreads(r.value, getStore().draftsForWorkItem(String(workItemId)));
     return { ok: true, threads: r.value.map((t) => (replied.has(t.id) ? { ...t, replied: replied.get(t.id)! } : t)) };
+  });
+  ipcMain.handle(IPC.prMakeup, async (_e, workItemId: string) => {
+    const c = getCtx();
+    const ref = c.service.prRef(String(workItemId));
+    if (!ref) return { ok: false, error: 'This work item has no pull request.' };
+    const r = await c.forge.changedFiles(ref);
+    if (r.kind === 'absent') return { ok: false, error: 'The pull request was not found, or you do not have access to it.' };
+    if (r.kind === 'unavailable') return { ok: false, error: `Could not reach GitHub${r.error ? `: ${r.error}` : ''}.` };
+    return { ok: true, makeup: composition(r.value) };
   });
   ipcMain.handle(IPC.addressThreads, async (_e, workItemId: string, threadIds: string[]) => {
     const r = await getCtx().service.startAddressComments(String(workItemId), Array.isArray(threadIds) ? threadIds.map(String) : []);

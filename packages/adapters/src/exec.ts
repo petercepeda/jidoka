@@ -1,5 +1,5 @@
-import { execFile } from 'node:child_process';
-import { quoteArg } from './spawn.js';
+import { exec, execFile } from 'node:child_process';
+import { commandLine } from './spawn.js';
 
 export interface ExecResult { code: number; stdout: string; stderr: string }
 /** Everything that shells out goes through one injectable function (I1), so adapters are testable offline. */
@@ -18,7 +18,7 @@ export function execCommand(bin: string, timeoutMs = 30_000, flags: { shell?: bo
       };
       const base = { timeout: timeoutMs, maxBuffer: 32 * 1024 * 1024, ...(opts?.cwd ? { cwd: opts.cwd } : {}) };
       const child = flags.shell
-        ? execFile(quoteArg(bin), args.map(quoteArg), { ...base, shell: true, windowsHide: true }, done)
+        ? exec(commandLine(bin, args), { ...base, windowsHide: true }, done)
         : execFile(bin, args, base, done);
       if (opts?.input !== undefined) child.stdin?.end(opts.input);
     });

@@ -5,8 +5,8 @@ export type Level = 'low' | 'medium' | 'high';
 const ORDER: Level[] = ['low', 'medium', 'high'];
 const higher = (a: Level, b: Level): Level => (ORDER.indexOf(a) >= ORDER.indexOf(b) ? a : b);
 
-const DOC_PATH = /\.(md|txt|rst)$/i;
-const TEST_PATH = /(^|\/)(tests?|__tests__|spec)\/|\.(test|spec)\.[a-z]+$|_test\.[a-z]+$/i;
+export const DOC_PATH = /\.(md|txt|rst)$/i;
+export const TEST_PATH = /(^|\/)(tests?|__tests__|spec)\/|\.(test|spec)\.[a-z]+$|_test\.[a-z]+$/i;
 
 /** Counted by software and handed to the run as facts (E1). */
 export interface RiskFacts {

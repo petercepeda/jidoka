@@ -42,12 +42,13 @@ export function ReviewPanel({ view, onSend, onDiscard }: { view: ReviewDraftView
             const label = c.label;
             const over = label ? explanationSentences(c.body) > labelCap(label) : false;
             return (
-              <li key={`${c.path}:${c.line}:${i}`} className={cn('rounded-lg border border-border p-3', !c.included && 'opacity-50')}>
+              <li key={`${c.path}:${c.line}:${i}`} className={cn('rounded-lg border border-border p-3', !c.included && 'opacity-50')} title={c.offDiff ? 'This line is not part of the pull request, so GitHub would refuse the comment.' : undefined}>
                 <div className="mb-2 flex items-center gap-2 text-xs">
                   {label ? <Badge tone={LABEL_TONE[label]}>{label}</Badge> : <Badge tone="warn">No label</Badge>}
+                  {c.offDiff && <Badge tone="warn">Not in the diff</Badge>}
                   {over && label && <Badge tone="warn">Longer than {labelCap(label)} sentence{labelCap(label) === 1 ? '' : 's'}</Badge>}
                   <span className="truncate font-mono text-muted-foreground">{c.path}:{c.line}</span>
-                  <label className="ml-auto flex items-center gap-1.5 text-muted-foreground"><input type="checkbox" checked={c.included} disabled={sent} onChange={(e) => setComment(i, { included: e.target.checked })} /> Include</label>
+                  <label className="ml-auto flex items-center gap-1.5 text-muted-foreground"><input type="checkbox" checked={c.included} disabled={sent || !!c.offDiff} onChange={(e) => setComment(i, { included: e.target.checked })} /> Include</label>
                 </div>
                 <textarea className={area} rows={2} value={c.body} disabled={sent} onChange={(e) => setComment(i, { body: e.target.value })} />
               </li>

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { quoteArg } from '../src/index.js';
+import { commandLine, quoteArg } from '../src/index.js';
 
 test('arguments that a shell would split or interpret are quoted, plain ones are left alone', () => {
   assert.equal(quoteArg('--draft'), '--draft');
@@ -8,4 +8,9 @@ test('arguments that a shell would split or interpret are quoted, plain ones are
   assert.equal(quoteArg('Fish & Chips'), '"Fish & Chips"');
   assert.equal(quoteArg('a|b'), '"a|b"');
   assert.equal(quoteArg('say "hi"'), '"say \\"hi\\""');
+});
+
+test('the shell gets one command line, quoted the same way as before', () => {
+  assert.equal(commandLine('claude', ['-p', 'two words', '--flag']), 'claude -p "two words" --flag');
+  assert.equal(commandLine('C:\\Program Files\\gh.cmd', ['pr', 'view']), '"C:\\Program Files\\gh.cmd" pr view');
 });

@@ -13,6 +13,8 @@ export interface ReviewComment {
   body: string;
   /** The person can leave a comment out without deleting it. */
   included: boolean;
+  /** The line is not in the pull request's diff, so GitHub would refuse it. Left out and cannot be ticked. */
+  offDiff?: boolean;
 }
 
 export interface RiskSnapshot {
@@ -155,7 +157,7 @@ export function toPendingReview(c: ReviewDraftContent, disclosure = DEFAULT_DISC
   const parts = [safeMarkdown(c.summary.split(disclosure).join('').split(LEGACY_DISCLOSURE).join('').trim()), counts, riskLine(c.risk)].filter(Boolean);
   return {
     summary: withDisclosure(parts.join('\n\n'), disclosure),
-    comments: c.comments.filter((x) => x.included && x.body.trim()).map((x) => ({ path: x.path, line: x.line, body: emojiComment(safeMarkdown(x.body.trim())) })),
+    comments: c.comments.filter((x) => x.included && !x.offDiff && x.body.trim()).map((x) => ({ path: x.path, line: x.line, body: emojiComment(safeMarkdown(x.body.trim())) })),
   };
 }
 

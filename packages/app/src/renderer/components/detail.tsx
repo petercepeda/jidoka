@@ -11,6 +11,7 @@ import { ReplyPanel } from './reply-panel';
 import { ThreadsCard } from './threads-card';
 import { ActiveRunCard } from './active-run';
 import { TicketPanel } from './ticket-panel';
+import { MakeupCard } from './makeup-card';
 import { Card, CardBody, CardHeader, CardTitle } from './ui/card';
 
 const Stat = ({ label, value, hint, small }: { label: string; value: string; hint?: string; small?: boolean }) => (
@@ -116,6 +117,7 @@ export function Detail({ row }: { row: InboxRow }) {
 
       {showReview && (
         <div role="tabpanel" id="panel-review" aria-labelledby="tab-review" hidden={tab !== 'review'} className={`flex-col gap-4 ${tab === 'review' ? 'flex' : 'hidden'}`}>
+          {view?.prUrl && <MakeupCard workItemId={row.id} active={tab === 'review'} version={`${row.runCount}:${row.updatedAt}`} />}
           {view?.reviews.length === 0 && <p className="text-sm text-muted-foreground">No review drafted yet. Use "Review this pull request" on the Overview tab.</p>}
           {view?.reviews.map((r) => (
             <ReviewPanel key={r.id} view={r} onSend={async (c, replace) => { const res = await api.sendReview(r.id, c, replace); if (res.ok) void refresh(); return res; }} onDiscard={() => void api.discardDraft(r.id).then(refresh)} />

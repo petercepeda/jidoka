@@ -71,3 +71,11 @@ test('sync: a refused fast-forward is reported, not claimed', async () => {
   assert.equal(r.applied, false);
   assert.match(r.warning!, /Could not fast-forward/);
 });
+test('new work starts from the latest remote base or not at all, and says which commit it started from', async () => {
+  const ok = await prepareBase(ctx([[/fetch/, {}], [/symbolic-ref/, { stdout: 'origin/main' }], [/rev-parse --verify --quiet refs\/remotes\/origin\/main/, {}], [/rev-parse --short origin\/main/, { stdout: 'abc1234\n' }]]).c, { requireFresh: true });
+  assert.deepEqual(ok, { ok: true, startPoint: 'origin/main', notes: ['Started from the latest origin/main (abc1234).'] });
+  const offline = await prepareBase(ctx([[/fetch/, { code: 1, stderr: 'network' }], [/symbolic-ref/, { stdout: 'origin/main' }], [/--quiet refs\/remotes/, {}]]).c, { requireFresh: true });
+  assert.ok(!offline.ok && /nothing was started/.test(offline.error) && /Could not fetch the latest/.test(offline.error));
+  const noRef = await prepareBase(ctx([[/fetch/, {}], [/symbolic-ref/, { stdout: 'origin/main' }]]).c, { requireFresh: true });
+  assert.ok(!noRef.ok && /nothing was started/.test(noRef.error), 'never falls back to whatever is checked out');
+});

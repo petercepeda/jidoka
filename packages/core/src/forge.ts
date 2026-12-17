@@ -75,6 +75,8 @@ export interface Forge {
   listOpenPullRequests(repo: string, limit?: number): Promise<Lookup<PullRequestSummary[]>>;
   getPullRequest(ref: PullRequestRef): Promise<Lookup<PullRequest>>;
   changedFiles(ref: PullRequestRef): Promise<Lookup<ChangedFile[]>>;
+  /** The pull request's unified diff, to check that review comments point at lines it shows. */
+  pullRequestDiff(ref: PullRequestRef): Promise<Lookup<string>>;
   reviewThreads(ref: PullRequestRef): Promise<Lookup<ReviewThread[]>>;
   /** Unresolved threads with their comments (the person's own unsent replies are left out). */
   unresolvedThreads(ref: PullRequestRef): Promise<Lookup<ReviewThreadDetail[]>>;
