@@ -48,7 +48,7 @@ test('searchBacklog: raw JQL is used exactly; built JQL quotes safely', async ()
 });
 test('replaceDescription keeps the old description node-for-node under "Original description" (H2)', async () => {
   const s = server((c) => (c.method === 'GET' ? { json: issue() } : { status: 204 }));
-  const r = await s.jira().replaceDescription('ACME-1', '# ACME-1 title\n\n## Summary\n\nNew plan words.');
+  const r = await s.jira().replaceDescription('ACME-1', '# ACME-1 title\n\n## Summary\n\nNew plan words.', { expect: 'Old body words' });
   assert.deepEqual(r, { ok: true });
   const put = s.calls.find((c) => c.method === 'PUT')!;
   const types = put.body.fields.description.content.map((n: any) => n.type);
@@ -59,7 +59,7 @@ test('replaceDescription keeps the old description node-for-node under "Original
 });
 test('replaceDescription does not overwrite when the original could not be read', async () => {
   const s = server((c) => (c.method === 'GET' ? { status: 500 } : { status: 204 }));
-  assert.equal((await s.jira().replaceDescription('ACME-1', 'x y')).ok, false);
+  assert.equal((await s.jira().replaceDescription('ACME-1', 'x y', { expect: 'Old body words' })).ok, false);
   assert.ok(!s.calls.some((c) => c.method === 'PUT'));
 });
 test('addComment sends ADF; errors come back as results, not throws', async () => {
@@ -129,4 +129,24 @@ test('httpFetch never follows a redirect with the sign-in on it, and names the s
   assert.deepEqual([r.status, r.ok, await r.text(), seen!.redirect], [200, true, '{}', 'manual']);
   const down = httpFetch(1000, (async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } }); }) as typeof fetch);
   await assert.rejects(down('https://example.atlassian.net/x', { method: 'GET', headers: {} }), /Could not reach example\.atlassian\.net \(ENOTFOUND\)/);
+});
+
+const saved = (content: unknown[]) => server((c) => (c.method === 'GET' ? { json: issue({ description: { type: 'doc', version: 1, content } }) } : { status: 204 }));
+const heading = { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Original description' }] };
+test('a ticket edited since it was read is left alone, and one that already has the text is not written twice', async () => {
+  const edited = saved([para('Someone else edited this')]);
+  const r = await edited.jira().replaceDescription('ACME-1', 'New.', { expect: 'Old body words' });
+  assert.ok(!r.ok && r.changed);
+  const done = saved([para('New.'), heading, para('Old body words')]);
+  assert.deepEqual(await done.jira().replaceDescription('ACME-1', 'New.', { expect: 'Old body words' }), { ok: true });
+  for (const x of [edited, done]) assert.ok(!x.calls.some((c) => c.method === 'PUT'));
+});
+test('updating twice keeps the one original as it was, node for node, pictures included (H2)', async () => {
+  const media = { type: 'mediaSingle', content: [{ type: 'media', attrs: { id: 'abc', type: 'file', collection: '' } }] };
+  const first = '## Goal\n\n- One `x`\n- Two\n\n_By me._';
+  const ours = markdownToAdf(first).content;
+  const s = saved([...ours, heading, para('Old body words'), media]);
+  const expect = (await s.jira().getTicket('ACME-1'))!.description;
+  assert.deepEqual(await s.jira().replaceDescription('ACME-1', 'Second.', { expect, replaces: first }), { ok: true });
+  assert.deepEqual(s.calls.find((c) => c.method === 'PUT')!.body.fields.description.content, [...markdownToAdf('Second.').content, heading, para('Old body words'), media]);
 });

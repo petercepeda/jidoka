@@ -39,12 +39,12 @@ test('a comment goes through stdin, never the command line', async () => {
 });
 test('replacing a description keeps the original under its own heading, and refuses if it cannot read it', async () => {
   const { gh, calls } = fake((args) => (args[1] === 'view' ? { stdout: JSON.stringify({ body: 'Old words.' }) } : {}));
-  assert.deepEqual(await gh.replaceDescription('acme/widgets#7', '# Proposed text\n\nNew words.'), { ok: true });
+  assert.deepEqual(await gh.replaceDescription('acme/widgets#7', '# Proposed text\n\nNew words.', { expect: 'Old words.\r\n' }), { ok: true });
   const body = calls.find((c) => c.args[1] === 'edit')!.input!;
   assert.match(body, /^New words\./);
   assert.match(body, /## Original description\n\nOld words\.$/);
   const bad = fake((args) => (args[1] === 'view' ? { code: 1, stderr: 'boom' } : {}));
-  assert.deepEqual(await bad.gh.replaceDescription('acme/widgets#7', 'x'), { ok: false, error: 'boom' });
+  assert.deepEqual(await bad.gh.replaceDescription('acme/widgets#7', 'x', { expect: '' }), { ok: false, error: 'boom' });
   assert.ok(!bad.calls.some((c) => c.args[1] === 'edit'));
 });
 test('subtasks are issues that say "Part of #N", found again by that line, and a failed lookup throws', async () => {
@@ -65,4 +65,23 @@ test('listing open issues maps the fields a picker needs, and a failure throws i
   ]);
   await assert.rejects(fake(() => ({ code: 1, stderr: 'rate limited' })).gh.listOpenIssues('acme/widgets'), /rate limited/);
   await assert.rejects(gh.listOpenIssues('not a repo'), /not a repository/);
+});
+test('an issue edited since it was read is left alone, and one that already has the text is not written twice', async () => {
+  const holding = (body: string) => fake((args) => (args[1] === 'view' ? { stdout: JSON.stringify({ body }) } : {}));
+  const edited = holding('Someone else edited this.');
+  const r = await edited.gh.replaceDescription('acme/widgets#7', 'New.', { expect: 'Old words.' });
+  assert.ok(!r.ok && r.changed);
+  const done = holding('New.\r\n\r\n## Original description\r\n\r\nOld words.');
+  assert.deepEqual(await done.gh.replaceDescription('acme/widgets#7', 'New.', { expect: 'Old words.' }), { ok: true });
+  for (const x of [edited, done]) assert.ok(!x.calls.some((c) => c.args[1] === 'edit'));
+});
+test('updating twice keeps the one original, but words someone added to our text are kept as well (H2)', async () => {
+  const after = async (body: string) => {
+    const f = fake((args) => (args[1] === 'view' ? { stdout: JSON.stringify({ body }) } : {}));
+    assert.deepEqual(await f.gh.replaceDescription('acme/widgets#7', 'Second.', { expect: body, replaces: 'First.' }), { ok: true });
+    return f.calls.find((c) => c.args[1] === 'edit')!.input;
+  };
+  assert.equal(await after('First.\n\n## Original description\n\nOld words.'), 'Second.\n\n## Original description\n\nOld words.');
+  assert.equal(await after('First.'), 'Second.');
+  assert.match((await after('First. And this.\n\n## Original description\n\nOld words.'))!, /First\. And this\.[\s\S]*Old words\./);
 });

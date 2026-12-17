@@ -1,5 +1,5 @@
 import { sourceOfKey } from './ticket-keys.js';
-import type { BacklogQuery, Ticket, TicketProvider, WriteResult } from './tickets.js';
+import type { BacklogQuery, Ticket, TicketProvider, ReplaceGuard, WriteResult } from './tickets.js';
 
 /**
  * Sends each ticket to the tracker its key belongs to, so Jira and GitHub work side by side. A tracker that is not
@@ -30,8 +30,9 @@ export class TicketRouter implements TicketProvider {
     if (!q.project) throw new Error('Choose a project to list tickets from.');
     return this.pick(q.project.includes('/') ? 'github' : 'jira', `"${q.project}"`).searchBacklog(q);
   }
+  asStored(key: string, markdown: string): string { return this.forKey(key).asStored(key, markdown); }
   async listSubtaskTitles(key: string): Promise<string[]> { return this.forKey(key).listSubtaskTitles(key); }
   addComment(key: string, markdown: string): Promise<WriteResult> { return this.write(key, (p) => p.addComment(key, markdown)); }
-  replaceDescription(key: string, markdown: string): Promise<WriteResult> { return this.write(key, (p) => p.replaceDescription(key, markdown)); }
+  replaceDescription(key: string, markdown: string, guard: ReplaceGuard): Promise<WriteResult> { return this.write(key, (p) => p.replaceDescription(key, markdown, guard)); }
   createSubtask(parentKey: string, title: string, markdown: string): Promise<WriteResult> { return this.write(parentKey, (p) => p.createSubtask(parentKey, title, markdown)); }
 }

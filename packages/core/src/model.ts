@@ -104,7 +104,7 @@ export type DraftKind = 'review' | 'reply' | 'ticket_text' | 'subtasks' | 'note'
 /**
  * 'pending_on_host' means a pending review now exists on the code host. It is still the person's to
  * submit there (D2): the tool never submits, approves or requests changes.
- * For 'ticket_text', 'submitted' means the person took the text; the tool did not write it to the tracker.
+ * For 'ticket_text', 'submitted' means the person copied the text or had it written to the ticket.
  */
 export type DraftStatus = 'draft' | 'pending_on_host' | 'submitted' | 'discarded';
 

@@ -1,6 +1,6 @@
 import {
-  ORIGINAL_HEADING, stripProposalHeadings,
-  type BacklogQuery, type Ticket, type TicketField, type TicketLink, type TicketProvider, type TicketType, type WriteResult,
+  ORIGINAL_HEADING, alreadyWritten, sameText, stripProposalHeadings,
+  type BacklogQuery, type ReplaceGuard, type Ticket, type TicketField, type TicketLink, type TicketProvider, type TicketType, type WriteResult,
 } from '@jidoka/core';
 import { adfToMarkdown, lostWords, markdownToAdf, type AdfDoc, type AdfNode } from './adf.js';
 
@@ -163,15 +163,24 @@ export class JiraTickets implements TicketProvider {
     return r.status >= 200 && r.status < 300 ? { ok: true, ...(r.json?.id ? { id: String(r.json.id) } : {}) } : this.fail(r);
   }
 
+  asStored(_key: string, markdown: string): string { return adfToMarkdown(markdownToAdf(stripProposalHeadings(markdown))); }
+
   /** The old description is kept, node for node, under an "Original description" heading (H2). */
-  async replaceDescription(key: string, markdown: string): Promise<WriteResult> {
+  async replaceDescription(key: string, markdown: string, guard: ReplaceGuard): Promise<WriteResult> {
     const body = stripProposalHeadings(markdown);
     const c = this.safe(body);
     if ('error' in c) return { ok: false, error: c.error };
     const cur = await this.call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?fields=description`);
     if (cur.status < 200 || cur.status >= 300) return this.fail(cur); // cannot preserve the original, so do not overwrite
     const old = cur.json?.fields?.description as AdfDoc | string | null | undefined;
-    const oldNodes: AdfNode[] = old && typeof old === 'object' ? old.content ?? [] : typeof old === 'string' && old.trim() ? markdownToAdf(old).content : [];
+    const now = adfToMarkdown(old);
+    if (alreadyWritten(now, this.asStored(key, markdown))) return { ok: true };
+    if (!sameText(now, guard.expect)) return { ok: false, error: 'The ticket was changed meanwhile.', changed: true };
+    let oldNodes: AdfNode[] = old && typeof old === 'object' ? old.content ?? [] : typeof old === 'string' && old.trim() ? markdownToAdf(old).content : [];
+    // Our own last text, untouched since, is not an original: keep only what stands below it. Cut as nodes, so nothing is converted.
+    const cut = oldNodes.findIndex((n) => n.type === 'heading' && adfToMarkdown({ content: [n] }) === `## ${ORIGINAL_HEADING}`);
+    const ours = cut < 0 ? oldNodes : oldNodes.slice(0, cut);
+    if (guard.replaces && sameText(adfToMarkdown({ content: ours }), this.asStored(key, guard.replaces))) oldNodes = cut < 0 ? [] : oldNodes.slice(cut + 1);
     const content = [...c.doc.content];
     if (oldNodes.length) content.push({ type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: ORIGINAL_HEADING }] }, ...oldNodes);
     const r = await this.call('PUT', `/rest/api/3/issue/${encodeURIComponent(key)}`, { fields: { description: { type: 'doc', version: 1, content } } });

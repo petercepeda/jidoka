@@ -3,6 +3,8 @@
  * Anything specific to one tracker lives in `extras`; core never reads it (design: decision 5).
  */
 
+import { ORIGINAL_HEADING, alreadyWritten, keptText, sameText } from './tickets-ops.js';
+
 export type TicketType = 'story' | 'bug' | 'task' | 'spike' | 'epic' | 'subtask' | 'other';
 
 export interface TicketLink {
@@ -60,7 +62,10 @@ export interface BacklogQuery {
   limit?: number;
 }
 
-export type WriteResult = { ok: true; id?: string } | { ok: false; error: string };
+export type WriteResult = { ok: true; id?: string } | { ok: false; error: string; /** The ticket no longer says what the caller read. */ changed?: true };
+
+/** What a description must still say for it to be replaced, and the text Jidoka itself last put there, if any. */
+export interface ReplaceGuard { expect: string; replaces?: string }
 
 export interface TicketProvider {
   readonly id: string;
@@ -68,7 +73,10 @@ export interface TicketProvider {
   searchBacklog(query: BacklogQuery): Promise<Ticket[]>;
   /** The only three writes that exist (H1). Each caller confirms with the person first. */
   addComment(key: string, markdown: string): Promise<WriteResult>;
-  replaceDescription(key: string, markdown: string): Promise<WriteResult>;
+  /** How this text reads back once the tracker has stored it. A format of its own can change the marks, though never the words. */
+  asStored(key: string, markdown: string): string;
+  /** Refuses, with `changed`, when the description is no longer what `guard.expect` says. */
+  replaceDescription(key: string, markdown: string, guard: ReplaceGuard): Promise<WriteResult>;
   /** Existing child titles let a retry skip what already exists (H3). */
   listSubtaskTitles(key: string): Promise<string[]>;
   createSubtask(parentKey: string, title: string, markdown: string): Promise<WriteResult>;
@@ -91,6 +99,7 @@ export class FakeTicketProvider implements TicketProvider {
   async getTicket(key: string) {
     return this.tickets.get(key);
   }
+  asStored(_key: string, markdown: string) { return markdown; }
   async searchBacklog(query: BacklogQuery) {
     const all = [...this.tickets.values()];
     return query.limit ? all.slice(0, query.limit) : all;
@@ -100,10 +109,13 @@ export class FakeTicketProvider implements TicketProvider {
     this.comments.push({ key, markdown });
     return { ok: true };
   }
-  async replaceDescription(key: string, markdown: string): Promise<WriteResult> {
+  async replaceDescription(key: string, markdown: string, guard: ReplaceGuard): Promise<WriteResult> {
     const t = this.tickets.get(key);
     if (!t) return { ok: false, error: `no ticket ${key}` };
-    t.description = markdown;
+    if (alreadyWritten(t.description, markdown)) return { ok: true };
+    if (!sameText(t.description, guard.expect)) return { ok: false, error: 'changed', changed: true };
+    const old = keptText(t.description, guard.replaces);
+    t.description = old ? `${markdown}\n\n## ${ORIGINAL_HEADING}\n\n${old}` : markdown;
     return { ok: true };
   }
   async listSubtaskTitles(key: string) {

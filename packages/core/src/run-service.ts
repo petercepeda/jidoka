@@ -564,7 +564,7 @@ export class RunService {
       const finishedAt = this.now().toISOString();
       if (r.startError) { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt, findings: r.startError, findingsCapturedAt: finishedAt }); return; }
       store.updateRun(runId, outcomePatch({ ...(r.exitCode !== undefined ? { exitCode: r.exitCode } : {}), signalled: r.signalled, events: r.events }, finishedAt));
-      if (store.getRun(runId)?.status === 'complete') this.fileRefinement(workItemId, runId, r.finalMessage, finishedAt, decisions);
+      if (store.getRun(runId)?.status === 'complete') this.fileRefinement(workItemId, runId, r.finalMessage, finishedAt, decisions, ticket.description);
     }).catch((e: unknown) => {
       try { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt: this.now().toISOString(), findings: `Bookkeeping failed: ${(e as Error).message}` }); } catch { /* store gone */ }
     }).finally(() => this.ended(runId, workItemId, 'refine'));
@@ -573,12 +573,12 @@ export class RunService {
   }
 
   /** Files the proposal a refinement ended with. It replaces the earlier one; a run that proposed nothing replaces nothing. */
-  private fileRefinement(workItemId: string, runId: string, message: string | undefined, at: string, decisions: Decision[]): void {
+  private fileRefinement(workItemId: string, runId: string, message: string | undefined, at: string, decisions: Decision[], description?: string): void {
     const { store } = this.d;
     const content = parseRefinement(message, decisions);
     if (!content) return;
     for (const d of store.draftsForWorkItem(workItemId)) if (d.kind === 'ticket_text' && d.status !== 'discarded') store.setDraftStatus(d.id, 'discarded');
-    store.insertDraft({ id: newId('dr', this.now()), workItemId, runId, kind: 'ticket_text', body: serializeRefinement(content), status: 'draft', createdAt: at });
+    store.insertDraft({ id: newId('dr', this.now()), workItemId, runId, kind: 'ticket_text', body: serializeRefinement({ ...content, ...(description !== undefined ? { basedOn: { description } } : {}) }), status: 'draft', createdAt: at });
   }
 
   /** The newest plan a build of this work item stopped with, and the run that wrote it. */

@@ -41,3 +41,24 @@ export function stripProposalHeadings(markdown: string): string {
   return lines.join('\n').trim();
 }
 export const ORIGINAL_HEADING = 'Original description';
+
+const plain = (t: string) => t.replace(/\r\n/g, '\n').replace(/[ \t]+$/gm, '').trim();
+/** Whether two readings of a description say the same. Line endings and trailing spaces are the tracker's, not an edit. */
+export const sameText = (a: string, b: string): boolean => plain(a) === plain(b);
+
+/**
+ * What a new description must keep of the current one (H2). When everything above "Original description" is still
+ * exactly what Jidoka last wrote, only the original below it is kept, so updating twice does not nest one original in
+ * another. If anyone has touched that text since, all of it is theirs to keep.
+ */
+export function keptText(current: string, replaces?: string): string {
+  const now = plain(current);
+  if (!replaces) return now;
+  const ours = plain(replaces), mark = `\n\n## ${ORIGINAL_HEADING}\n\n`;
+  return now === ours ? '' : now.startsWith(ours + mark) ? now.slice((ours + mark).length) : now;
+}
+/** Whether the description already starts with this text, as it does when a write went through but its answer was lost. */
+export const alreadyWritten = (current: string, text: string): boolean => {
+  const now = plain(current), t = plain(text);
+  return now === t || now.startsWith(`${t}\n\n## ${ORIGINAL_HEADING}\n\n`);
+};

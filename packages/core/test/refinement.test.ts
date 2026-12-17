@@ -86,14 +86,14 @@ test('a refinement only reads: no branch is cut, nothing is pushed, and the prop
   await t.refine();
   assert.deepEqual([t.prepared[0]!.branch, t.prepared[0]!.kind, t.published()], [undefined, 'refine', 0]);
   assert.deepEqual([t.row().attention, t.row().reason], ['needs_decision', 'Proposed ticket text is ready to read']);
-  assert.equal(t.view()!.copied, false);
+  assert.equal(t.view()!.taken, false);
   assert.match(runNotice(t.store.listRuns()[0]!, { id: t.id, title: 't' })!.body, /ready to read/);
 });
 test('once the text is taken the ticket is not done: it is still to be built', async () => {
   const t = await setup([message()]);
   await t.refine();
   t.store.setDraftStatus(t.view()!.id, 'submitted');
-  assert.deepEqual([t.row().attention, t.row().reason, t.view()!.copied], ['idle', 'Refined, not built yet', true]);
+  assert.deepEqual([t.row().attention, t.row().reason, t.view()!.taken], ['idle', 'Refined, not built yet', true]);
 });
 test('the next round gets the earlier proposal with its sources, every decision so far, and replaces it', async () => {
   const t = await setup([message(), message({ ...proposal, title: 'Second' }), message({ ...proposal, title: 'Third' })]);

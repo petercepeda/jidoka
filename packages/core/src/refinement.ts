@@ -27,6 +27,10 @@ export interface Refinement {
   questions: Question[];
   /** Every choice the person has made so far, in all rounds. */
   decisions: Decision[];
+  /** What the ticket said when this was proposed. An update is refused once it says something else. */
+  basedOn?: { description: string };
+  /** Set once the text was written to the ticket: exactly what was sent, and when. */
+  written?: { text: string; at: string };
 }
 
 const SOURCES: readonly string[] = ['stated', 'derived', 'convention', 'decided'];
@@ -86,11 +90,11 @@ export function readRefinement(body: string): Refinement | undefined {
   try { const r = JSON.parse(body) as Refinement; return Array.isArray(r.sections) ? r : undefined; } catch { return undefined; }
 }
 
-export interface RefinementView { id: string; /** The person has copied it, so it no longer waits for them. */ copied: boolean; createdAt: string; content: Refinement }
+export interface RefinementView { id: string; /** The person has copied it or updated the ticket with it, so it no longer waits for them. */ taken: boolean; createdAt: string; content: Refinement }
 
 /** The newest proposal the person has not dismissed. */
 export function refinementView(drafts: Draft[]): RefinementView | undefined {
   const d = drafts.filter((x) => x.kind === 'ticket_text' && x.status !== 'discarded').sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)).pop();
   const content = d && readRefinement(d.body);
-  return d && content ? { id: d.id, copied: d.status === 'submitted', createdAt: d.createdAt, content } : undefined;
+  return d && content ? { id: d.id, taken: d.status === 'submitted', createdAt: d.createdAt, content } : undefined;
 }

@@ -1,4 +1,4 @@
-import { ORIGINAL_HEADING, stripProposalHeadings, type BacklogQuery, type IssueSummary, type Ticket, type TicketProvider, type TicketType, type WriteResult } from '@jidoka/core';
+import { ORIGINAL_HEADING, alreadyWritten, keptText, sameText, stripProposalHeadings, type BacklogQuery, type IssueSummary, type ReplaceGuard, type Ticket, type TicketProvider, type TicketType, type WriteResult } from '@jidoka/core';
 import type { Exec } from './exec.js';
 
 const NOT_FOUND = /could not resolve to an? (issue|repository)|not found|HTTP 404/i;
@@ -80,14 +80,20 @@ export class GitHubIssues implements TicketProvider {
     return r.code === 0 ? { ok: true } : this.fail(r.stderr);
   }
 
+  asStored(_key: string, markdown: string): string { return stripProposalHeadings(markdown); }
+
   /** Keeps what it overwrites (H2): the old text moves under "Original description". */
-  async replaceDescription(key: string, markdown: string): Promise<WriteResult> {
+  async replaceDescription(key: string, markdown: string, guard: ReplaceGuard): Promise<WriteResult> {
     const k = split(key);
     if (!k) return { ok: false, error: `Unrecognised issue ${key}.` };
     const cur = await this.gh(['issue', 'view', String(k.number), '--repo', k.repo, '--json', 'body']);
     if (cur.code !== 0) return this.fail(cur.stderr); // cannot preserve the original, so do not overwrite
-    const old = String((JSON.parse(cur.stdout) as { body?: string | null }).body ?? '').trim();
-    const body = [stripProposalHeadings(markdown), old && `## ${ORIGINAL_HEADING}\n\n${old}`].filter(Boolean).join('\n\n');
+    const now = String((JSON.parse(cur.stdout) as { body?: string | null }).body ?? '');
+    const next = stripProposalHeadings(markdown);
+    if (alreadyWritten(now, next)) return { ok: true };
+    if (!sameText(now, guard.expect)) return { ok: false, error: 'The issue was changed meanwhile.', changed: true };
+    const old = keptText(now, guard.replaces);
+    const body = [next, old && `## ${ORIGINAL_HEADING}\n\n${old}`].filter(Boolean).join('\n\n');
     const r = await this.gh(['issue', 'edit', String(k.number), '--repo', k.repo, '--body-file', '-'], { input: body });
     return r.code === 0 ? { ok: true } : this.fail(r.stderr);
   }
