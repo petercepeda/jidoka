@@ -79,10 +79,11 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
                   <p className="mt-2 whitespace-pre-wrap text-muted-foreground">{t.description.trim() || '(no description)'}</p>
                 </details>
                 {view.refineNote && <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{view.refineNote}</p>}
-                {!view.refinement && !opened && repos?.length !== 0 && (
+                {view.refinement?.content.written && <p role="status" className="text-sm text-ok">✓ Updated with the proposed text {ago(view.refinement.content.written.at)}.</p>}
+                {(!view.refinement || view.refinement.content.written) && !opened && repos?.length !== 0 && (
                   <div className="flex flex-wrap items-center gap-2">
                     {!repo && picker}
-                    <Button size="sm" disabled={busy || !!active || (!!repos && !repo)} onClick={() => refine()}><PenLine className="size-4" /> Refine this ticket</Button>
+                    <Button size="sm" disabled={busy || !!active || (!!repos && !repo)} onClick={() => refine()}><PenLine className="size-4" /> {view.refinement ? 'Refine again' : 'Refine this ticket'}</Button>
                     <span className="text-xs text-muted-foreground">Reads the code and proposes clearer text for you to read.</span>
                   </div>
                 )}
@@ -93,7 +94,7 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
         </Card>
       )}
 
-      {!opened && <RefineCard key={view.refinement?.id} view={view} busy={busy || !!active} onRefine={refine} refresh={refresh} />}
+      {!opened && !view.refinement?.content.written && <RefineCard key={view.refinement?.id} view={view} busy={busy || !!active} onRefine={refine} refresh={refresh} />}
 
       {(t || view.builds.length > 0) && (
         <Card>

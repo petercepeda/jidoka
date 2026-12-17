@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { ClipboardCopy, PenLine } from 'lucide-react';
+import { ClipboardCopy, PenLine, Send } from 'lucide-react';
 import type { LineSource, ProposedLine } from '@jidoka/core/refinement';
 import { GRADE_TONE } from '@/lib/attention';
 import { api } from '@/lib/api';
-import type { RefineChanges, WorkItemView } from '../../shared/api';
+import type { RefineChanges, TicketUpdatePreview, WorkItemView } from '../../shared/api';
+import { TicketUpdate } from './ticket-update';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardBody, CardHeader, CardTitle } from './ui/card';
@@ -21,12 +22,23 @@ export function RefineCard({ view, busy, onRefine, refresh }: { view: WorkItemVi
   const [picked, setPicked] = useState<Record<string, string>>({});
   const [note, setNote] = useState('');
   const [copied, setCopied] = useState<'yes' | 'failed'>();
+  const [confirm, setConfirm] = useState<TicketUpdatePreview & { ok: true }>();
+  const [checking, setChecking] = useState(false);
+  const [failed, setFailed] = useState<{ error: string; changed: boolean }>();
   const r = view.refinement;
   if (!r) return null;
   const { content: c } = r;
   const decisions = c.questions.flatMap((q) => (picked[q.question] ? [{ question: q.question, choice: picked[q.question]! }] : []));
   const changes = decisions.length > 0 || !!note.trim();
   const copy = async () => { try { await api.copyRefinement(r.id); setCopied('yes'); } catch { setCopied('failed'); } refresh(); };
+  const review = async () => {
+    setChecking(true); setFailed(undefined);
+    try { const p = await api.previewTicketUpdate(r.id); if (p.ok) setConfirm(p); else if (p.already) refresh(); else setFailed({ error: p.error, changed: !!p.changed }); }
+    catch (e) { setFailed({ error: e instanceof Error ? e.message : String(e), changed: false }); }
+    finally { setChecking(false); }
+  };
+  // With something to change, or a ticket that changed under it, this text is not the one to write.
+  const again = changes || !!failed?.changed;
   const before = view.ticket?.audit?.readiness.score;
   return (
     <Card>
@@ -71,13 +83,19 @@ export function RefineCard({ view, busy, onRefine, refresh }: { view: WorkItemVi
         ))}
         <textarea aria-label="What to change in the proposed text" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Anything to change? (optional)"
           className="w-full rounded-lg border border-border bg-muted/50 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-primary" />
+        {confirm && !again ? (
+          <TicketUpdate draftId={r.id} preview={confirm} onCancel={() => setConfirm(undefined)} onDone={refresh} onFailed={(error, changed) => { setConfirm(undefined); setFailed({ error, changed }); }} />
+        ) : (
         <div className="flex flex-wrap gap-2">
-          <Button {...(changes ? {} : { variant: 'primary' as const })} size="sm" onClick={() => void copy()}><ClipboardCopy className="size-4" /> {copied === 'yes' ? 'Copied' : 'Copy text'}</Button>
-          {changes && <Button variant="primary" size="sm" disabled={busy} onClick={() => onRefine({ decisions, ...(note.trim() ? { note: note.trim() } : {}) })}><PenLine className="size-4" /> Refine again</Button>}
+          {!again && <Button variant="primary" size="sm" disabled={busy || checking} onClick={() => void review()}><Send className="size-4" /> Update the ticket</Button>}
+          {again && <Button variant="primary" size="sm" disabled={busy} onClick={() => onRefine({ decisions, ...(note.trim() ? { note: note.trim() } : {}) })}><PenLine className="size-4" /> Refine again</Button>}
+          <Button size="sm" onClick={() => void copy()}><ClipboardCopy className="size-4" /> {copied === 'yes' ? 'Copied' : 'Copy text'}</Button>
           <Button variant="ghost" size="sm" onClick={() => void api.discardDraft(r.id).then(refresh)}>Dismiss</Button>
         </div>
+        )}
+        {failed && <p role="alert" className="text-sm text-bad">{failed.error}</p>}
         {copied === 'failed' && <p role="alert" className="text-sm text-bad">The text could not be copied. Try again.</p>}
-        <p className="text-xs text-muted-foreground">Copying leaves the sources out and keeps the open questions in. Jidoka does not change the ticket: paste the text there yourself, since a build reads the ticket and not this.</p>
+        <p className="text-xs text-muted-foreground">A build reads the ticket, not this, so update the ticket first. The sources are left out and the open questions stay in. You see exactly what will be written before it is.</p>
       </CardBody>
     </Card>
   );

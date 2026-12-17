@@ -28,6 +28,8 @@ function browserDemo(): JidokaApi {
     addItem: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
     startBuild: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
     startRefine: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
+    previewTicketUpdate: async () => ({ ok: false, error: 'Demo mode: not connected to a tracker.' }),
+    updateTicket: async () => ({ ok: false, error: 'Demo mode: not connected to a tracker.' }),
     copyRefinement: async () => {},
     continueBuild: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
     approvePlan: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),

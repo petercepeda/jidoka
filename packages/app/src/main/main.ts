@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, refinementText, refinementView, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, gather, PrWatcher, runNotice, buildInbox, buildToContinue, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Notice, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
+import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, refinementText, refinementView, previewTicketUpdate, updateTicket, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, gather, PrWatcher, runNotice, buildInbox, buildToContinue, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Notice, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
 import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, handedOn, httpFetch, readTail, spawnProcess, trackedFiles } from '@jidoka/adapters';
 import { IPC, type AddResult, type Candidate, type AuditView, type BacklogRow, type BacklogView, type BuildView, type CheckoutCandidate, type JiraTokenState, type RefineChanges, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
 
@@ -370,6 +370,18 @@ app.whenReady().then(() => {
     const decisions = (Array.isArray(changes?.decisions) ? changes.decisions : []).map((d) => ({ question: String(d.question), choice: String(d.choice) }));
     const r = await getCtx().service.startRefine(String(workItemId), { ...(repo ? { repo } : {}), ...(gaps ? { gaps } : {}), decisions, ...(typeof changes?.note === 'string' ? { note: changes.note } : {}) });
     return r.ok ? { ok: true, notes: r.notes } : { ok: false, error: r.error };
+  });
+  const ticketWrites = () => { const c = getCtx(); return { store: getStore(), tickets: c.tickets, ...(c.settings.disclosure ? { disclosure: c.settings.disclosure } : {}) }; };
+  ipcMain.handle(IPC.previewTicketUpdate, async (_e, draftId: string) => {
+    const p = await previewTicketUpdate(ticketWrites(), String(draftId));
+    if (!p.ok && (p.already || p.changed)) { ticketCache.clear(); changed(); }
+    return p;
+  });
+  ipcMain.handle(IPC.updateTicket, async (_e, draftId: string) => {
+    const r = await updateTicket(ticketWrites(), String(draftId));
+    ticketCache.clear(); // written, or found to have changed: either way what was read before is old
+    changed();
+    return r;
   });
   ipcMain.handle(IPC.copyRefinement, async (_e, draftId: string) => {
     const st = getStore();

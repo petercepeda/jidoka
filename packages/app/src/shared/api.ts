@@ -5,7 +5,8 @@ import type { ReplyDraftContent, ReplyDraftView, SendRepliesResult } from '@jido
 import type { Composition } from '@jidoka/core/composition';
 import type { Resolution } from '@jidoka/core/resolution';
 import type { FixReport } from '@jidoka/core/check-fixes';
-import type { CheckSummary } from '@jidoka/core';
+import type { CheckSummary, TicketUpdatePreview, TicketUpdateResult } from '@jidoka/core';
+export type { TicketUpdatePreview };
 import type { HistoryRow } from '@jidoka/core/history';
 import type { BuildPlan } from '@jidoka/core/plan';
 import type { Decision, RefinementView } from '@jidoka/core/refinement';
@@ -118,6 +119,10 @@ export interface JidokaApi {
   dismissPlan(workItemId: string): Promise<void>;
   /** Reads the code and proposes clearer text for the ticket. Changes nothing in the tracker. */
   startRefine(workItemId: string, repo?: string, changes?: RefineChanges): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
+  /** Reads the ticket now and says exactly what updating it with the proposal would leave there. Writes nothing. */
+  previewTicketUpdate(draftId: string): Promise<TicketUpdatePreview>;
+  /** Writes the proposal to the ticket. Called only from the confirmation that showed the preview. */
+  updateTicket(draftId: string): Promise<TicketUpdateResult>;
   /** Puts the proposed text on the clipboard, after which it no longer waits for the person. */
   copyRefinement(draftId: string): Promise<void>;
   /** Implements the work item's ticket on its own branch and opens a draft pull request, or stops with a plan when it needs approval first. `repo` is for a Jira ticket, which does not name one. */
@@ -169,4 +174,4 @@ export interface JidokaApi {
   onChange(cb: () => void): () => void;
 }
 
-export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', listBacklog: 'jidoka:list-backlog', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', continueBuild: 'jidoka:continue-build', startRefine: 'jidoka:start-refine', copyRefinement: 'jidoka:copy-refinement', approvePlan: 'jidoka:approve-plan', dismissPlan: 'jidoka:dismiss-plan', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', prStatus: 'jidoka:pr-status', resolveConflicts: 'jidoka:resolve-conflicts', prChecks: 'jidoka:pr-checks', fixChecks: 'jidoka:fix-checks', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', openRun: 'jidoka:open-run', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', testJira: 'jidoka:test-jira', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', openItem: 'jidoka:open-item', watchError: 'jidoka:watch-error', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;
+export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', listBacklog: 'jidoka:list-backlog', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', continueBuild: 'jidoka:continue-build', startRefine: 'jidoka:start-refine', copyRefinement: 'jidoka:copy-refinement', previewTicketUpdate: 'jidoka:preview-ticket-update', updateTicket: 'jidoka:update-ticket', approvePlan: 'jidoka:approve-plan', dismissPlan: 'jidoka:dismiss-plan', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', prStatus: 'jidoka:pr-status', resolveConflicts: 'jidoka:resolve-conflicts', prChecks: 'jidoka:pr-checks', fixChecks: 'jidoka:fix-checks', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', openRun: 'jidoka:open-run', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', testJira: 'jidoka:test-jira', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', openItem: 'jidoka:open-item', watchError: 'jidoka:watch-error', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;
