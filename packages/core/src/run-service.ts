@@ -11,6 +11,7 @@ import { closingResult, outcomePatch, parseStream } from './runs.js';
 import type { Store } from './store.js';
 import type { TicketProvider } from './tickets.js';
 import { parseAgentPr, renderPrBody, type PrFacts, type PrTicket } from './pr-description.js';
+import { parsePlan, readPlan, serializePlan, type BuildPlan } from './plan.js';
 import { parseReplies, serializeReplies, type ReplyDraftContent } from './replies.js';
 import { parseResolution, serializeResolution } from './resolution.js';
 
@@ -34,6 +35,8 @@ export type PublishResult = { ok: true; commits: number; notes: string[]; /** Th
 /** Where a run works. The first implementation is git worktrees; the service does not care. */
 export interface Workspace {
   prepare(req: WorkspaceRequest): Promise<WorkspaceResult>;
+  /** Removes a run's checkout and its branch, but only when the run left nothing in either. Says whether it did. */
+  discard?(req: { repo: string; cwd: string; branch: string }): Promise<boolean>;
   /** After a build run: refuse a dirty tree, count what the branch adds to its base, and push it. */
   publish?(req: { repo: string; cwd: string; branch: string; /** Add to this existing remote branch instead of publishing a new one. */ continueBranch?: string; /** Refuse to push while any of these files still holds a conflict marker. */ verifyResolved?: string[] }): Promise<PublishResult>;
 }
@@ -379,6 +382,7 @@ export class RunService {
     if (!target) return { ok: false, error: `Unrecognised ticket key ${key}.` };
     const repo = target.repo ?? opts.repo;
     if (!repo) return { ok: false, error: `Choose the repository to build ${key} in.` };
+    if (item.planState === 'awaiting_approval') return { ok: false, error: 'A plan for this ticket is waiting for your approval.' };
     if (!this.guard.tryAcquire(workItemId, 'implement')) return { ok: false, error: 'A build is already running for this ticket.' };
     const fail = (error: string): StartResult => { this.guard.release(workItemId, 'implement'); return { ok: false, error }; };
 
@@ -393,6 +397,8 @@ export class RunService {
     const priorOpen = store.runsForWorkItem(workItemId).find((r) => r.kind === 'implement' && r.prUrl);
     if (priorOpen) return fail(`A pull request is already open for this ticket (${priorOpen.prUrl}).`);
 
+    // Approval belongs to the work item, so it still holds when the first build of the plan failed (B3).
+    const plan = item.planState === 'approved' ? this.planOf(workItemId)?.plan : undefined;
     const runId = newId('run', this.now());
     const ws = await this.d.workspace.prepare({ runId, kind: 'implement', repo, branch: branchFor(target.id, ticket.title) });
     if (!ws.ok) return fail(ws.error);
@@ -402,7 +408,7 @@ export class RunService {
     store.insertRun({ id: runId, workItemId, kind: 'implement', status: 'running', startedAt: this.now().toISOString(), repo, branch, checkoutPath: ws.cwd, brief: `Build ${key}` });
     this.d.onChange?.();
 
-    const prompt = buildPrompt({ kind: 'implement', ticket: { key, title: ticket.title, description: ticket.description }, mode: 'auto', planState: 'none', baseBranch: base, branch });
+    const prompt = buildPrompt({ kind: 'implement', ticket: { key, title: ticket.title, description: ticket.description }, mode: 'auto', planState: item.planState, ...(plan ? { plan } : {}), baseBranch: base, branch });
     const handle = this.launch({ runId, workItemId, kind: 'implement', prompt, cwd: ws.cwd, permissionMode: mode.mode, streamPath: this.d.streamPath(runId) });
     this.handles.set(runId, handle);
 
@@ -415,12 +421,50 @@ export class RunService {
         ...(r.effectiveCwd ? { checkoutPath: r.effectiveCwd } : {}),
       });
       if (store.getRun(runId)?.status !== 'complete') return;
+      if (this.stopForPlan(workItemId, runId, r.finalMessage, finishedAt)) { await this.d.workspace.discard?.({ repo, cwd: ws.cwd, branch }); return; }
       await this.publishBuild(runId, { repo, cwd: ws.cwd, branch, base, ticket: target.pr, title: ticket.title, message: r.finalMessage });
     }).catch((e: unknown) => {
       try { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt: this.now().toISOString(), findings: `Bookkeeping failed: ${(e as Error).message}` }); } catch { /* store gone */ }
     }).finally(() => { this.handles.delete(runId); this.guard.release(workItemId, 'implement'); this.d.onChange?.(); });
 
     return { ok: true, runId, workItemId, notes, done };
+  }
+
+  /** The newest plan a build of this work item stopped with, and the run that wrote it. */
+  planOf(workItemId: string): { run: Run; plan: BuildPlan } | undefined {
+    for (const run of [...this.d.store.runsForWorkItem(workItemId)].reverse()) {
+      const plan = run.kind === 'implement' ? readPlan(run.findings) : undefined;
+      if (plan) return { run, plan };
+    }
+    return undefined;
+  }
+
+  /** Files a plan the build ended with, if it did. Such a run is never published, whatever else it left behind. */
+  private stopForPlan(workItemId: string, runId: string, message: string | undefined, at: string): boolean {
+    const plan = parsePlan(message);
+    if (!plan) return false;
+    this.d.store.updateRun(runId, { status: 'blocked', findings: serializePlan(plan), findingsCapturedAt: at });
+    this.d.store.setPlanState(workItemId, 'awaiting_approval');
+    return true;
+  }
+
+  /** Approves the waiting plan, with anything the person wants done differently, and builds it. */
+  async approvePlan(workItemId: string, note?: string): Promise<StartResult> {
+    const { store } = this.d;
+    const waiting = store.getWorkItem(workItemId)?.planState === 'awaiting_approval' ? this.planOf(workItemId) : undefined;
+    if (!waiting) return { ok: false, error: 'There is no plan waiting for your approval.' };
+    const added = note?.trim();
+    if (added) store.updateRun(waiting.run.id, { findings: serializePlan({ ...waiting.plan, note: added }) });
+    store.setPlanState(workItemId, 'approved');
+    this.d.onChange?.();
+    return this.startBuild(workItemId, waiting.run.repo ? { repo: waiting.run.repo } : {});
+  }
+
+  /** Turns the waiting plan down. Nothing is built, and the next build starts from the ticket alone. */
+  dismissPlan(workItemId: string): void {
+    if (this.d.store.getWorkItem(workItemId)?.planState !== 'awaiting_approval') return;
+    this.d.store.setPlanState(workItemId, 'none');
+    this.d.onChange?.();
   }
 
   /**
@@ -478,6 +522,7 @@ export class RunService {
       const patch = closingResult(events) ? outcomePatch({ events }, finishedAt) : {};
       // No closing event and no live process: it died with the app.
       this.d.store.updateRun(run.id, Object.keys(patch).length ? patch : { status: 'failed', reason: 'crashed', finishedAt });
+      if (run.kind === 'implement' && patch.status === 'complete') this.stopForPlan(run.workItemId, run.id, closingResult(events)?.text, finishedAt);
       n++;
     }
     if (n) this.d.onChange?.();

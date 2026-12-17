@@ -137,3 +137,18 @@ test('a resolved merge is pushed as one commit to the branch, fast-forward only,
   const unfinished = await ws([[/status --porcelain/, { stdout: 'UU src/a.ts' }]]).w.publish({ repo: 'acme/widgets', cwd: wt, branch: 'feat', continueBranch: 'feat', verifyResolved: ['src/a.ts'] });
   assert.ok(!unfinished.ok && /uncommitted/.test(unfinished.error), 'a merge left half done is not pushed');
 });
+test('discarding removes a checkout and branch only when the run left nothing in them', async () => {
+  const req = { repo: 'acme/widgets', cwd: '/work/r1', branch: 'jidoka/7-x' };
+  const base: [RegExp, { stdout?: string }][] = [[/symbolic-ref/, { stdout: 'origin/main' }]];
+  const empty = ws([...base, [/rev-list/, { stdout: '0\n' }], [/worktree remove/, {}], [/branch -D/, {}]]);
+  assert.equal(await empty.w.discard(req), true);
+  assert.ok(empty.calls.includes('rev-list --count origin/main..refs/heads/jidoka/7-x'));
+  assert.ok(empty.calls.includes('worktree remove /work/r1'), 'never forced, so git refuses when files were changed');
+  const commits = ws([...base, [/rev-list/, { stdout: '2\n' }], [/worktree remove/, {}], [/branch -D/, {}]]);
+  assert.equal(await commits.w.discard(req), false);
+  const dirty = ws([...base, [/rev-list/, { stdout: '0\n' }], [/branch -D/, {}]]);
+  assert.equal(await dirty.w.discard(req), false);
+  const unknown = ws([...base, [/worktree remove/, {}], [/branch -D/, {}]]);
+  assert.equal(await unknown.w.discard(req), false);
+  for (const t of [commits, dirty, unknown]) assert.ok(!t.calls.some((c) => c.startsWith('branch -D')));
+});

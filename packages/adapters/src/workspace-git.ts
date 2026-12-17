@@ -74,6 +74,18 @@ export class GitWorkspace implements Workspace {
     return { ok: false, error: `The merge of ${base} failed without conflicts to resolve: ${(r.stderr || r.stdout).trim().slice(0, 300) || 'git failed'}` };
   }
 
+  async discard(req: { repo: string; cwd: string; branch: string }): Promise<boolean> {
+    const repoDir = this.cfg.repoDirs[req.repo];
+    if (!repoDir) return false;
+    const base = await resolveBase({ git: this.cfg.git, repoDir, appendFile: this.cfg.appendFile });
+    if (!base) return false;
+    const ahead = await this.cfg.git(['rev-list', '--count', `origin/${base.name}..refs/heads/${req.branch}`], { cwd: repoDir });
+    if (ahead.code !== 0 || ahead.stdout.trim() !== '0') return false; // it holds commits, or that could not be told
+    // Without --force git itself refuses when the checkout has changed or untracked files.
+    if ((await this.cfg.git(['worktree', 'remove', req.cwd], { cwd: repoDir })).code !== 0) return false;
+    return (await this.cfg.git(['branch', '-D', req.branch], { cwd: repoDir })).code === 0;
+  }
+
   /** Refuses a dirty tree (nothing is committed on the person's behalf), counts what the branch adds, and pushes it. */
   async publish(req: { repo: string; cwd: string; branch: string; continueBranch?: string; verifyResolved?: string[] }): Promise<PublishResult> {
     const repoDir = this.cfg.repoDirs[req.repo];

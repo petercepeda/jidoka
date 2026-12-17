@@ -1,3 +1,4 @@
+import { readPlan } from './plan.js';
 import type { Draft, Run, RunKind, RunStatus, Usage, WorkItem } from './model.js';
 
 /** What the inbox needs a person to do, most urgent first. */
@@ -40,6 +41,9 @@ function decide(item: WorkItem, runs: Run[], pending: number): { attention: Atte
   if (runs.some((r) => r.status === 'running')) return { attention: 'running', reason: 'A run is working now' };
   if (pending > 0) return { attention: 'needs_decision', reason: `${plural(pending, 'draft')} waiting for you` };
   if (item.planState === 'awaiting_approval') return { attention: 'needs_decision', reason: 'Plan is waiting for your approval' };
+  if (newest?.status === 'blocked' && readPlan(newest.findings)) {
+    return item.planState === 'approved' ? { attention: 'needs_decision', reason: 'You approved the plan, but the build has not started' } : { attention: 'idle', reason: 'You dismissed the plan' };
+  }
   if (newest?.status === 'blocked') return { attention: 'needs_decision', reason: 'The last run stopped to ask you something' };
   if (newest?.status === 'failed') return { attention: 'failed', reason: `The last run failed${newest.reason && newest.reason !== 'error' ? ` (${newest.reason.replace(/_/g, ' ')})` : ''}` };
   if (newest?.status === 'stopped') return { attention: 'idle', reason: 'You stopped the last run' };

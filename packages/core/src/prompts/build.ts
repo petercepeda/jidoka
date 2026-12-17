@@ -1,4 +1,5 @@
 import type { PlanState } from '../model.js';
+import { PLAN_BLOCK, type BuildPlan } from '../plan.js';
 import { PR_BLOCK } from '../pr-description.js';
 import type { RiskGrade } from '../risk/grade.js';
 import {
@@ -11,7 +12,7 @@ interface Base { baseBranch: string }
 export interface PromptThread { id: string; path?: string; line?: number; outdated?: boolean; comments?: { author: string; body: string }[] }
 
 export type PromptInput =
-  | ({ kind: 'implement'; ticket: TicketText; mode: 'auto' | 'plan'; planState: PlanState; answers?: Answer[]; /** The branch this run works on; the app pushes it, the run never does. */ branch?: string } & Base)
+  | ({ kind: 'implement'; ticket: TicketText; mode: 'auto' | 'plan'; planState: PlanState; answers?: Answer[]; /** The plan the person approved, with any note they added. */ plan?: BuildPlan; /** The branch this run works on; the app pushes it, the run never does. */ branch?: string } & Base)
   | ({ kind: 'spike'; ticket: TicketText; priorFindings?: string; followUp?: string } & Base)
   | ({ kind: 'refine'; ticket: TicketText; priorProposal?: string; decisions?: Answer[] } & Base)
   | ({ kind: 'decompose'; ticket: TicketText; priorProposal?: string; decisions?: Answer[] } & Base)
@@ -50,6 +51,24 @@ const MARKDOWN_RULE = 'Your text is posted on GitHub as markdown. Put every iden
 const PROSE_CHECKOUT = (base: string) =>
   `Read a detached checkout of the freshly fetched remote ${base} branch. Unmerged work is read only when the question is about it, and must then be labelled unmerged. Read other repositories from their own remote base branch, not from whatever their working copy has checked out. Change nothing: no branch, no commit, no pull request.`;
 
+/**
+ * The bar for stopping is high on purpose (B3): the work should just start, and each reason below is one where a
+ * wrong guess costs more than the wait. Thin tickets and ordinary choices are named because those are what a careful
+ * run would otherwise stop for.
+ */
+const BUILD_OR_STOP = `Build this now, without asking anyone. Settle open questions yourself from the ticket, the code, its tests and its history. Where several answers would do, take the smallest one that fits the code around it and is easy to change later, and record it. A short ticket, an unstated detail, or a choice of name, library, layout or approach is not a reason to stop.
+Stop for approval only when nothing in the ticket or the code settles it, and a wrong guess would be costly, because: (1) it would delete or irreversibly change existing data; (2) it would change who can sign in, what they may do, or how money moves; (3) it would break something outside this repository that depends on it, such as a public interface or a stored format; (4) the ticket can be read in ways that lead to clearly different results for the people using it; or (5) the work is many times larger than the ticket suggests. If the ticket plainly asks for one of these, that is the approval: build it.
+Decide this before you write any code. If you stop, change nothing and commit nothing, and end your final message with one fenced block named ${PLAN_BLOCK}, as JSON: {"why": one sentence saying what makes this need approval; "plan": 2-8 short steps in plain language; "decisions": for each open question, what you will do unless told otherwise and why, so that approving the plan answers everything}. Do not ask questions anywhere else.`;
+
+const approved = (p: BuildPlan) => [
+  'The person has approved this plan. Build it, and do not stop for approval again.',
+  '<approved-plan>',
+  ...p.steps.map((s, n) => `${n + 1}. ${s}`),
+  ...(p.decisions.length ? ['Decisions:', ...p.decisions.map((d) => `- ${d}`)] : []),
+  '</approved-plan>',
+  ...(p.note ? [`When approving it, the person added the following. Where it differs from the plan, follow it:\n${p.note}`] : []),
+].join('\n');
+
 export function buildPrompt(i: PromptInput): string {
   switch (i.kind) {
     case 'implement': {
@@ -62,11 +81,12 @@ export function buildPrompt(i: PromptInput): string {
           ? i.planState === 'awaiting_approval' && i.answers?.length
             ? 'Answering questions is not approval of a plan. Reply with a REVISED PLAN that reflects the decisions above. Do not write code. End on a question asking whether to proceed, so this run stops for approval.'
             : 'Plan first. Reply with your understanding, your approach and your open questions, and do not write code. End on a question asking whether to proceed, so this run stops for approval. Judge for yourself whether the ticket gives enough to go on; do not just check which fields are filled in.'
-          : 'Read the ticket and implement it. Run the project\'s own checks before finishing. Do not weaken, skip or delete a check to make it pass.',
+          : i.plan ? approved(i.plan) : i.planState === 'approved' ? '' : BUILD_OR_STOP,
+        !planFirst && 'Read the ticket and implement it. Run the project\'s own checks before finishing. Do not weaken, skip or delete a check to make it pass.',
         !planFirst && i.branch && `You are on the new branch ${i.branch}. Commit your finished work to it in small commits with clear messages, and leave nothing uncommitted. Do not push and do not open a pull request: the app does that after you finish. If you cannot complete the ticket, say what is missing instead of committing half of it.`,
-        !planFirst && i.branch && `End your final message with the pull request description in one fenced block named ${PR_BLOCK}, as JSON: {"summary": 1-3 sentences saying what changed and why, for a reviewer who has not seen the ticket; "changes": 2-6 short bullets in plain language, about behaviour rather than a list of files; "testing": what you actually ran and what happened, and say plainly what you did not run; "notes": decisions, trade-offs or follow-ups, or an empty list}. Report only what you did and saw. Do not mention people with an at-sign.`,
+        !planFirst && i.branch && `End your final message with the pull request description in one fenced block named ${PR_BLOCK}, as JSON: {"summary": 1-3 sentences saying what changed and why, for a reviewer who has not seen the ticket; "changes": 2-6 short bullets in plain language, about behaviour rather than a list of files; "testing": what you actually ran and what happened, and say plainly what you did not run; "notes": first each open question you settled yourself and how, then trade-offs or follow-ups, or an empty list}. Report only what you did and saw. Do not mention people with an at-sign.`,
         NO_TRACKER_WRITES,
-        QUESTIONS_BLOCK,
+        planFirst && QUESTIONS_BLOCK,
       );
     }
     case 'spike':

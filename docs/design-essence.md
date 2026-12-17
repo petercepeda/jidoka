@@ -120,6 +120,12 @@ Rule: Two modes. Auto-pilot reads the ticket and implements. Plan-first replies 
 understanding, approach and open questions, and ends on a question so the run stops as
 blocked for approval. Whether a ticket has enough to go on is a judgement for the run,
 not a check against which fields are filled in.
+Chosen by the person: there is one Build button, and the work just starts. The run settles open
+questions itself and records what it decided in the pull request. It stops with a plan only when
+nothing in the ticket or the code settles the matter and a wrong guess would be costly (data,
+access or money, an outside dependency, clearly different readings, or far more work than the
+ticket suggests). The plan carries the run's own choices, so approving it needs no answers.
+Anything the person adds while approving is an instruction, and the build follows it.
 Rule: Answering a question is not approving the plan. When a plan-first run returns
 forks and the person picks options, ask for the revised plan, not for code. Record on
 the work item that plan approval is still pending, so it holds across later runs.
