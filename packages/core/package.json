@@ -25,6 +25,7 @@
     "./ticket-keys": "./src/ticket-keys.ts",
     "./products": "./src/products.ts",
     "./scoring": "./src/scoring/audit.ts",
-    "./plan": "./src/plan.ts"
+    "./plan": "./src/plan.ts",
+    "./check-fixes": "./src/check-fixes.ts"
   }
 }

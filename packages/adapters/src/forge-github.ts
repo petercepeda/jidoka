@@ -1,5 +1,5 @@
 import type {
-  ChangedFile, CheckAnnotation, CheckSummary, Forge, Lookup, PullRequest, PullRequestRef, PullRequestSummary, ReviewThread, ReviewThreadDetail,
+  ChangedFile, CheckAnnotation, CheckSummary, FailedCheck, Forge, Lookup, PullRequest, PullRequestRef, PullRequestSummary, ReviewThread, ReviewThreadDetail,
 } from '@jidoka/core';
 import type { Exec } from './exec.js';
 
@@ -148,19 +148,28 @@ export class GitHubForge implements Forge {
   }
 
   async checks(ref: PullRequestRef): Promise<Lookup<CheckSummary>> {
-    const r = await this.json<{ statusCheckRollup: { __typename: string; name?: string; context?: string; status?: string; conclusion?: string; state?: string }[] }>(['pr', 'view', String(ref.number), '--repo', ref.repo, '--json', 'statusCheckRollup']);
+    const r = await this.json<{ state?: string; statusCheckRollup: { __typename: string; name?: string; context?: string; status?: string; conclusion?: string; state?: string; detailsUrl?: string; targetUrl?: string }[] }>(['pr', 'view', String(ref.number), '--repo', ref.repo, '--json', 'state,statusCheckRollup']);
     if (!r.ok) return r.notFound ? { kind: 'absent' } : unavailable(r.error);
-    const failing: string[] = [];
+    const failing: FailedCheck[] = [];
     let pending = false;
     for (const c of r.value.statusCheckRollup ?? []) {
-      const label = c.name ?? c.context ?? 'unnamed check';
+      const url = c.detailsUrl || c.targetUrl;
+      const failed = (result = '') => failing.push({ name: c.name ?? c.context ?? 'unnamed check', result: result.toLowerCase(), ...(url ? { url } : {}) });
       if (c.__typename === 'StatusContext') {
-        if (c.state === 'FAILURE' || c.state === 'ERROR') failing.push(label);
+        if (c.state === 'FAILURE' || c.state === 'ERROR') failed(c.state);
         else if (c.state === 'PENDING' || c.state === 'EXPECTED') pending = true;
       } else if (c.status !== 'COMPLETED') pending = true;
-      else if (['FAILURE', 'TIMED_OUT', 'CANCELLED', 'STARTUP_FAILURE', 'ACTION_REQUIRED'].includes(c.conclusion ?? '')) failing.push(label);
+      else if (['FAILURE', 'TIMED_OUT', 'CANCELLED', 'STARTUP_FAILURE', 'ACTION_REQUIRED'].includes(c.conclusion ?? '')) failed(c.conclusion);
     }
-    return { kind: 'found', value: { state: failing.length ? 'failing' : pending ? 'pending' : 'passing', failing } };
+    return { kind: 'found', value: { state: failing.length ? 'failing' : pending ? 'pending' : 'passing', failing, total: r.value.statusCheckRollup?.length ?? 0, open: r.value.state === 'OPEN' } };
+  }
+
+  /** Only a check that ran as a GitHub Actions job has a log here. The job number is the end of its link. */
+  async checkLog(ref: PullRequestRef, check: FailedCheck): Promise<Lookup<string>> {
+    const job = /\/actions\/runs\/\d+\/job\/(\d+)/.exec(check.url ?? '')?.[1];
+    if (!job) return { kind: 'absent' };
+    const r = await this.gh(['run', 'view', '--job', job, '--repo', ref.repo, '--log-failed']);
+    return r.code === 0 ? { kind: 'found', value: r.stdout } : unavailable(r.stderr);
   }
 
   /** Reads from the base branch, never the head, so a change cannot edit the rules it is graded by (E2). */

@@ -25,3 +25,4 @@ export * from './ticket-keys.js';
 export * from './ticket-router.js';
 export * from './products.js';
 export * from './plan.js';
+export * from './check-fixes.js';

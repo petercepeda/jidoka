@@ -162,3 +162,13 @@ test('a continued build gets its old checkout back as it was, and only while it 
     assert.ok(!r.ok && /Start over/.test(r.error));
   }
 });
+test('commits added to a branch are reported with the files they changed, read before the push', async () => {
+  const req = { repo: 'acme/widgets', cwd: '/work/r', branch: 'feat', continueBranch: 'feat' };
+  const rules: [RegExp, { code?: number; stdout?: string }][] = [[/status --porcelain/, {}], [/rev-list --count/, { stdout: '1\n' }], [/^push/, {}]];
+  const t = ws([...rules, [/^diff --name-only origin\/feat HEAD/, { stdout: 'src/a.ts\ntest/a.test.ts\n' }]]);
+  const p = await t.w.publish(req);
+  assert.deepEqual(p.ok && p.files, ['src/a.ts', 'test/a.test.ts']);
+  assert.ok(t.calls.findIndex((c) => c.startsWith('diff')) < t.calls.findIndex((c) => c.startsWith('push')));
+  const unknown = await ws(rules).w.publish(req);
+  assert.ok(unknown.ok && unknown.files === undefined, 'not being able to list them is not an empty list');
+});

@@ -22,10 +22,10 @@ test('findPullRequestByBranch prefers an open pull request over an older closed 
   assert.equal((await new GitHubForge(script(() => ok([])).exec).findPullRequestByBranch('a/b', 'x')).kind, 'absent');
 });
 test('checks: failing, pending and passing are told apart; status contexts count', async () => {
-  const mk = (rollup: unknown[]) => new GitHubForge(script(() => ok({ statusCheckRollup: rollup })).exec).checks(ref);
-  assert.deepEqual(await mk([{ __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE' }, { __typename: 'StatusContext', context: 'ci/x', state: 'ERROR' }]), { kind: 'found', value: { state: 'failing', failing: ['lint', 'ci/x'] } });
-  assert.deepEqual(await mk([{ __typename: 'CheckRun', name: 'a', status: 'IN_PROGRESS' }]), { kind: 'found', value: { state: 'pending', failing: [] } });
-  assert.deepEqual(await mk([{ __typename: 'CheckRun', name: 'a', status: 'COMPLETED', conclusion: 'SUCCESS' }]), { kind: 'found', value: { state: 'passing', failing: [] } });
+  const mk = (rollup: unknown[]) => new GitHubForge(script(() => ok({ state: 'OPEN', statusCheckRollup: rollup })).exec).checks(ref);
+  assert.deepEqual(await mk([{ __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE' }, { __typename: 'StatusContext', context: 'ci/x', state: 'ERROR' }]), { kind: 'found', value: { state: 'failing', failing: [{ name: 'lint', result: 'failure' }, { name: 'ci/x', result: 'error' }], total: 2, open: true } });
+  assert.deepEqual(await mk([{ __typename: 'CheckRun', name: 'a', status: 'IN_PROGRESS' }]), { kind: 'found', value: { state: 'pending', failing: [], total: 1, open: true } });
+  assert.deepEqual(await mk([{ __typename: 'CheckRun', name: 'a', status: 'COMPLETED', conclusion: 'SUCCESS' }]), { kind: 'found', value: { state: 'passing', failing: [], total: 1, open: true } });
 });
 test('readFileAtBase reads the BASE branch ref and encodes the path (E2)', async () => {
   const s = script((a) => (a[0] === 'pr' ? ok(rawPr) : ok('payments/\n')));
@@ -157,4 +157,21 @@ test('a review GitHub refuses over a line says which kind of mistake it is', asy
   const s = script((_a, input) => (input!.includes('mutation') ? fail('gh: Line could not be resolved') : graph({ repository: { pullRequest: { id: 'P', reviews: { nodes: [] } } } })));
   const r = await new GitHubForge(s.exec).createPendingReview(ref, 's', [{ path: 'a.ts', line: 9, body: 'x' }]);
   assert.ok(!r.ok && /not in the pull request's diff/.test(r.error) && /Untick/.test(r.error));
+});
+test('a failed check keeps its link, and its log is read by the job number in it', async () => {
+  const url = 'https://github.com/acme/widgets/actions/runs/11/job/22';
+  const s = script((a) => (a[0] === 'run' ? ok('the log') : ok({ state: 'OPEN', statusCheckRollup: [{ __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'TIMED_OUT', detailsUrl: url }] })));
+  const f = new GitHubForge(s.exec);
+  const c = await f.checks(ref);
+  assert.ok(c.kind === 'found');
+  assert.deepEqual(c.value.failing, [{ name: 'lint', result: 'timed_out', url }]);
+  assert.deepEqual(await f.checkLog(ref, c.value.failing[0]!), { kind: 'found', value: 'the log' });
+  assert.deepEqual(s.calls[1]!.args, ['run', 'view', '--job', '22', '--repo', 'acme/widgets', '--log-failed']);
+});
+test('a check run elsewhere has no log here, which is not the same as one that could not be read', async () => {
+  const s = script(() => fail('gone'));
+  const f = new GitHubForge(s.exec);
+  assert.equal((await f.checkLog(ref, { name: 'x', result: 'failure', url: 'https://ci.example.com/1' })).kind, 'absent');
+  assert.equal(s.calls.length, 0);
+  assert.equal((await f.checkLog(ref, { name: 'x', result: 'failure', url: 'https://github.com/a/b/actions/runs/1/job/2' })).kind, 'unavailable');
 });

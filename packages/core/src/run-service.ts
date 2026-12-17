@@ -11,6 +11,7 @@ import { buildToContinue, closingResult, outcomePatch, parseStream } from './run
 import type { Store } from './store.js';
 import type { TicketProvider } from './tickets.js';
 import { parseAgentPr, renderPrBody, type PrFacts, type PrTicket } from './pr-description.js';
+import { failureExcerpt, parseFixes, serializeFixes } from './check-fixes.js';
 import { parsePlan, readPlan, serializePlan, type BuildPlan } from './plan.js';
 import { parseReplies, serializeReplies, type ReplyDraftContent } from './replies.js';
 import { parseResolution, serializeResolution } from './resolution.js';
@@ -33,7 +34,7 @@ export interface WorkspaceRequest {
 /** How a requested merge went: nothing to merge, merged on its own, or stopped on these conflicted files. */
 export type MergeState = { state: 'up_to_date' | 'clean' } | { state: 'conflicts'; conflicts: string[] };
 export type WorkspaceResult = { ok: true; cwd: string; notes: string[]; baseBranch?: string; /** The branch actually cut, when the requested name was taken. */ branch?: string; merge?: MergeState } | { ok: false; error: string };
-export type PublishResult = { ok: true; commits: number; notes: string[]; /** The base branch the commits were counted against. */ base?: string; /** Counted from git, for the pull request description. */ facts?: PrFacts } | { ok: false; error: string };
+export type PublishResult = { ok: true; commits: number; notes: string[]; /** The base branch the commits were counted against. */ base?: string; /** Counted from git, for the pull request description. */ facts?: PrFacts; /** With `continueBranch`: the files the new commits changed. Absent when git could not say. */ files?: string[] } | { ok: false; error: string };
 /** Where a run works. The first implementation is git worktrees; the service does not care. */
 export interface Workspace {
   prepare(req: WorkspaceRequest): Promise<WorkspaceResult>;
@@ -47,7 +48,7 @@ export interface RunServiceDeps {
   store: Store;
   runner: AgentRunner;
   workspace: Workspace;
-  forge: Pick<Forge, 'getPullRequest' | 'changedFiles' | 'readFileAtBase' | 'openPullRequest' | 'findPullRequestByBranch' | 'unresolvedThreads'> & Partial<Pick<Forge, 'pullRequestDiff'>>;
+  forge: Pick<Forge, 'getPullRequest' | 'changedFiles' | 'readFileAtBase' | 'openPullRequest' | 'findPullRequestByBranch' | 'unresolvedThreads'> & Partial<Pick<Forge, 'pullRequestDiff' | 'checks' | 'checkLog'>>;
   /** Where tickets are read from. Absent means ticket work is unavailable, and the app says so. */
   tickets?: TicketProvider;
   allowedModes: readonly PermissionMode[];
@@ -276,6 +277,68 @@ export class RunService {
     }).catch((e: unknown) => {
       try { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt: this.now().toISOString(), findings: `Bookkeeping failed: ${(e as Error).message}` }); } catch { /* store gone */ }
     }).finally(() => { this.handles.delete(runId); this.guard.release(workItemId, 'address_comments'); this.d.onChange?.(); });
+
+    return { ok: true, runId, workItemId, notes, done };
+  }
+
+  /**
+   * Fixes what the failing checks found, on the pull request's own branch, and pushes the commits (C4). The checks and
+   * their logs are read from GitHub now. It runs only when asked: nothing here starts a fix by itself (A5).
+   */
+  async startFixChecks(workItemId: string): Promise<StartResult> {
+    const { store, forge } = this.d;
+    if (!store.getWorkItem(workItemId)) return { ok: false, error: 'That work item no longer exists.' };
+    const prRef = this.prRef(workItemId);
+    if (!prRef) return { ok: false, error: 'This work item has no pull request yet.' };
+    if (!forge.checks) return { ok: false, error: 'Checks cannot be read from this code host.' };
+    if (store.runsForWorkItem(workItemId).some((r) => r.status === 'running')) return { ok: false, error: 'Another run is working on this item. Wait for it to finish.' };
+    if (!this.guard.tryAcquire(workItemId, 'fix_checks')) return { ok: false, error: 'The checks are already being fixed for this pull request.' };
+    const fail = (error: string): StartResult => { this.guard.release(workItemId, 'fix_checks'); return { ok: false, error }; };
+
+    const mode = resolvePermissionMode(this.d.wantedMode ?? 'bypassPermissions', this.d.allowedModes);
+    if ('refused' in mode) return fail(mode.refused);
+
+    const pr = await forge.getPullRequest(prRef);
+    if (pr.kind === 'absent') return fail(`Pull request ${prKey(prRef)} was not found.`);
+    if (pr.kind === 'unavailable') return fail(`Could not reach the code host to read ${prKey(prRef)}${pr.error ? `: ${pr.error}` : ''}.`);
+    if (pr.value.state !== 'open') return fail(`The pull request is ${pr.value.state}, so there is no branch to fix.`);
+    const checks = await forge.checks(prRef);
+    if (checks.kind !== 'found') return fail('Could not read the checks. Try again.');
+    const failing = checks.value.failing;
+    if (!failing.length) return fail(checks.value.state === 'pending' ? 'No check has failed so far. Some are still running.' : 'No check is failing now.');
+    const head = pr.value.headBranch;
+    const logs = await Promise.all(failing.map(async (c) => {
+      const log = await forge.checkLog?.(prRef, c);
+      return { ...c, ...(log?.kind === 'found' && log.value.trim() ? { log: failureExcerpt(log.value) } : {}) };
+    }));
+
+    const runId = newId('run', this.now());
+    const ws = await this.d.workspace.prepare({ runId, kind: 'fix_checks', repo: prRef.repo, continueBranch: head });
+    if (!ws.ok) return fail(ws.error);
+    store.insertRun({ id: runId, workItemId, kind: 'fix_checks', status: 'running', startedAt: this.now().toISOString(), repo: prRef.repo, branch: head, checkoutPath: ws.cwd, brief: `Fix ${failing.length} failing check${failing.length === 1 ? '' : 's'} on ${prKey(prRef)}` });
+    this.d.onChange?.();
+
+    const prompt = buildPrompt({ kind: 'fix_checks', prUrl: prRef.url, branch: head, baseBranch: pr.value.baseBranch, failing: logs });
+    const handle = this.launch({ runId, workItemId, kind: 'fix_checks', prompt, cwd: ws.cwd, permissionMode: mode.mode, streamPath: this.d.streamPath(runId) });
+    this.handles.set(runId, handle);
+
+    const notes = [...ws.notes, ...(mode.note ? [mode.note] : [])];
+    const done = handle.done.then(async (r) => {
+      const finishedAt = this.now().toISOString();
+      if (r.startError) { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt, findings: r.startError, findingsCapturedAt: finishedAt }); return; }
+      store.updateRun(runId, {
+        ...outcomePatch({ ...(r.exitCode !== undefined ? { exitCode: r.exitCode } : {}), signalled: r.signalled, events: r.events }, finishedAt),
+        ...(r.effectiveCwd ? { checkoutPath: r.effectiveCwd } : {}),
+      });
+      if (store.getRun(runId)?.status !== 'complete') return;
+      const say = (findings: string): void => { store.updateRun(runId, { findings, findingsCapturedAt: this.now().toISOString() }); };
+      if (!this.d.workspace.publish) return say('This workspace cannot publish, so the changes stay local.');
+      const pub = await this.d.workspace.publish({ repo: prRef.repo, cwd: ws.cwd, branch: head, continueBranch: head });
+      if (!pub.ok) return say(pub.error);
+      say(serializeFixes(parseFixes(r.finalMessage, failing.map((c) => c.name), { commits: pub.commits, ...(pub.files ? { files: pub.files } : {}) })));
+    }).catch((e: unknown) => {
+      try { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt: this.now().toISOString(), findings: `Bookkeeping failed: ${(e as Error).message}` }); } catch { /* store gone */ }
+    }).finally(() => { this.handles.delete(runId); this.guard.release(workItemId, 'fix_checks'); this.d.onChange?.(); });
 
     return { ok: true, runId, workItemId, notes, done };
   }

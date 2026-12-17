@@ -115,9 +115,10 @@ export class GitWorkspace implements Workspace {
         const left = await this.cfg.git(['grep', '-l', '-E', '^(<<<<<<<|>>>>>>>) ', 'HEAD', '--', ...req.verifyResolved], { cwd: req.cwd });
         if (left.code === 0 && left.stdout.trim()) return { ok: false, error: `Conflict markers are still in ${left.stdout.split(/\r?\n/).filter(Boolean).map((l) => l.replace(/^HEAD:/, '')).join(', ')}, so nothing was pushed.` };
       }
+      const names = await this.cfg.git(['diff', '--name-only', `origin/${b}`, 'HEAD'], { cwd: req.cwd }); // before the push moves origin/<branch>
       const pushed = await this.cfg.git(['push', 'origin', `HEAD:refs/heads/${b}`], { cwd: req.cwd });
       if (pushed.code !== 0) return { ok: false, error: `Could not push to ${b}. If someone pushed to it since this run started, run again. ${pushed.stderr.trim().slice(0, 300)}` };
-      return { ok: true, commits: added, notes: [], base: b };
+      return { ok: true, commits: added, notes: [], base: b, ...(names.code === 0 ? { files: names.stdout.split(/\r?\n/).filter(Boolean) } : {}) };
     }
     const base = await resolveBase({ git: this.cfg.git, repoDir, appendFile: this.cfg.appendFile });
     if (!base) return { ok: false, error: 'Could not determine the base branch.' };

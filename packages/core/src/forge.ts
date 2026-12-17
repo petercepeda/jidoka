@@ -63,9 +63,16 @@ export interface CheckAnnotation {
   title: string;
 }
 
+/** `result` is the host's own word in lower case, such as failure, timed_out or cancelled. */
+export interface FailedCheck { name: string; result: string; url?: string }
+
 export interface CheckSummary {
   state: 'passing' | 'failing' | 'pending';
-  failing: string[];
+  failing: FailedCheck[];
+  /** How many checks there are. With none, "passing" says nothing (G3). */
+  total: number;
+  /** The pull request is still open. */
+  open: boolean;
 }
 
 export interface Forge {
@@ -82,6 +89,8 @@ export interface Forge {
   unresolvedThreads(ref: PullRequestRef): Promise<Lookup<ReviewThreadDetail[]>>;
   annotations(ref: PullRequestRef): Promise<Lookup<CheckAnnotation[]>>;
   checks(ref: PullRequestRef): Promise<Lookup<CheckSummary>>;
+  /** The raw log of a failed check. Absent when the check does not run on the host itself, so there is no log to read here. */
+  checkLog(ref: PullRequestRef, check: FailedCheck): Promise<Lookup<string>>;
   /** Read a file from the pull request's BASE branch, never the head (E2). */
   readFileAtBase(ref: PullRequestRef, path: string): Promise<Lookup<string>>;
   /** Opens a DRAFT pull request. A person marks it ready; the tool never does. */
