@@ -20,6 +20,7 @@
     "./runs": "./src/runs.ts",
     "./replies": "./src/replies.ts",
     "./composition": "./src/composition.ts",
-    "./resolution": "./src/resolution.ts"
+    "./resolution": "./src/resolution.ts",
+    "./history": "./src/history.ts"
   }
 }

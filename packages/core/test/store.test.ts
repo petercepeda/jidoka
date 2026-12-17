@@ -51,6 +51,14 @@ test('updating a run patches only what is named', () => {
   assert.equal(u.reason, 'success');
 });
 
+test('when a run was opened is kept, so a seen failure stays seen after a restart', () => {
+  const { store } = seed();
+  store.insertRun(run({ status: 'failed' }));
+  assert.equal(store.getRun('r1')?.openedAt, undefined);
+  store.updateRun('r1', { openedAt: now });
+  assert.equal(store.getRun('r1')?.openedAt, now);
+});
+
 test('an unknown run field is rejected loudly instead of silently dropped', () => {
   const { store } = seed();
   store.insertRun(run());

@@ -240,18 +240,25 @@ function describeTool(name: string, input: unknown): string {
   }
 }
 
-/** What a run is doing, read from its own event stream (A1). */
-export function latestActivity(events: StreamEvent[]): Activity {
+/** Everything a run did, one plain line each, oldest first, read from its own event stream (A1). */
+export function activityLog(events: StreamEvent[]): { lines: string[]; steps: number } {
   let steps = 0;
-  let line: string | undefined;
+  const lines: string[] = [];
   for (const e of events) {
     if (e.type !== 'assistant') continue;
     const content = (e.raw.message as { content?: unknown } | undefined)?.content;
     if (!Array.isArray(content)) continue;
     for (const c of content as Record<string, unknown>[]) {
-      if (c?.type === 'tool_use') { steps++; line = describeTool(String(c.name), c.input); }
-      else if (c?.type === 'text' && typeof c.text === 'string' && c.text.trim()) line = clip(c.text);
+      if (c?.type === 'tool_use') { steps++; lines.push(describeTool(String(c.name), c.input)); }
+      else if (c?.type === 'text' && typeof c.text === 'string' && c.text.trim()) lines.push(clip(c.text));
     }
   }
+  return { lines, steps };
+}
+
+/** What a run is doing now: the last line of its log, so the live card and the history never word it differently. */
+export function latestActivity(events: StreamEvent[]): Activity {
+  const { lines, steps } = activityLog(events);
+  const line = lines[lines.length - 1];
   return line ? { line, steps } : { steps };
 }

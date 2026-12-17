@@ -81,6 +81,8 @@ const MIGRATIONS: string[] = [
   `,
   // 2: the pull request a build run opened
   `ALTER TABLE runs ADD COLUMN pr_url TEXT;`,
+  // 3: when the person last opened a run in the history
+  `ALTER TABLE runs ADD COLUMN opened_at TEXT;`,
 ];
 
 type Row = Record<string, unknown>;
@@ -123,6 +125,7 @@ function runFrom(r: Row): Run {
   set('findingsCapturedAt', s(r.findings_captured_at));
   set('brief', s(r.brief));
   set('prUrl', s(r.pr_url));
+  set('openedAt', s(r.opened_at));
   // Usage is absent unless a run recorded something. Zero is a claim; absence is honest (A4).
   const usage: Usage = {};
   if (r.cost_usd !== null && r.cost_usd !== undefined) usage.costUsd = Number(r.cost_usd);
@@ -151,7 +154,7 @@ const RUN_COLUMNS: Record<string, string> = {
   status: 'status', reason: 'reason', finishedAt: 'finished_at', exitCode: 'exit_code',
   repo: 'repo', branch: 'branch', effectiveRepo: 'effective_repo', effectiveBranch: 'effective_branch',
   checkoutPath: 'checkout_path', findings: 'findings', findingsCapturedAt: 'findings_captured_at',
-  brief: 'brief', kind: 'kind', startedAt: 'started_at', prUrl: 'pr_url',
+  brief: 'brief', kind: 'kind', startedAt: 'started_at', prUrl: 'pr_url', openedAt: 'opened_at',
 };
 
 export class SqliteStore implements Store {
@@ -246,15 +249,15 @@ export class SqliteStore implements Store {
         .prepare(
           `INSERT INTO runs (id, work_item_id, kind, status, reason, started_at, finished_at, exit_code,
              repo, branch, effective_repo, effective_branch, checkout_path,
-             cost_usd, tokens_in, tokens_out, turns, findings, findings_captured_at, brief, pr_url)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             cost_usd, tokens_in, tokens_out, turns, findings, findings_captured_at, brief, pr_url, opened_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           run.id, run.workItemId, run.kind, run.status, run.reason ?? null, run.startedAt,
           run.finishedAt ?? null, run.exitCode ?? null, run.repo ?? null, run.branch ?? null,
           run.effectiveRepo ?? null, run.effectiveBranch ?? null, run.checkoutPath ?? null,
           run.usage?.costUsd ?? null, run.usage?.tokensIn ?? null, run.usage?.tokensOut ?? null,
-          run.usage?.turns ?? null, run.findings ?? null, run.findingsCapturedAt ?? null, run.brief ?? null, run.prUrl ?? null,
+          run.usage?.turns ?? null, run.findings ?? null, run.findingsCapturedAt ?? null, run.brief ?? null, run.prUrl ?? null, run.openedAt ?? null,
         );
     });
   }

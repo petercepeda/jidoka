@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { aggregateUsage, classifyOutcome, closingResult, extractQuestions, groupRuns, latestActivity, outcomePatch, parseStream } from '../src/runs.js';
+import { activityLog, aggregateUsage, classifyOutcome, closingResult, extractQuestions, groupRuns, latestActivity, outcomePatch, parseStream } from '../src/runs.js';
 import type { Run } from '../src/model.js';
 
 const line = (o: object) => JSON.stringify(o);
@@ -119,4 +119,15 @@ test('activity: the last readable thing a run did, and how many tool calls so fa
   assert.equal(latestActivity(parseStream(line([{ type: 'text', text: 'x'.repeat(300) }]))).line!.length, 120);
   assert.equal(latestActivity(parseStream(line([{ type: 'tool_use', name: 'Edit', input: { file_path: 'a.ts' } }]))).line, 'Editing a.ts');
   assert.equal(latestActivity(parseStream(line([{ type: 'tool_use', name: 'Mystery', input: null }]))).line, 'Using Mystery');
+});
+
+test('the log keeps every readable step in order, and its last line is what the live card shows', () => {
+  const said = (content: object[]) => line({ type: 'assistant', message: { content } });
+  const events = parseStream([
+    line({ type: 'user', message: { content: 'the seeded prompt' } }),
+    said([{ type: 'text', text: 'Looking.' }, { type: 'tool_use', name: 'Read', input: { file_path: 'a.ts' } }]),
+    said([{ type: 'text', text: 'Done.' }]),
+  ].join('\n'));
+  assert.deepEqual(activityLog(events), { lines: ['Looking.', 'Reading a.ts', 'Done.'], steps: 1 });
+  assert.equal(latestActivity(events).line, 'Done.');
 });

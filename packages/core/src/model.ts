@@ -96,6 +96,8 @@ export interface Run {
   brief?: string;
   /** The pull request a build run opened. Recorded, not discovered by guessing (C1). */
   prUrl?: string;
+  /** When the person last opened this run in the history. */
+  openedAt?: string;
 }
 
 export type DraftKind = 'review' | 'reply' | 'ticket_text' | 'subtasks' | 'note';
