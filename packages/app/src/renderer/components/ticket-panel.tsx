@@ -10,6 +10,7 @@ import { Asks } from './asks';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Link } from './ui/link';
+import { PlanApproval, PlanText } from './plan-card';
 import { SignIn } from './sign-in';
 import { Activity } from './active-run';
 import { Card, CardBody, CardHeader, CardTitle } from './ui/card';
@@ -75,13 +76,15 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
 
       {(t || view.builds.length > 0) && (
         <Card>
-          <CardHeader><CardTitle>Build</CardTitle>{latest && <Badge className="ml-auto" tone={latest.status === 'complete' ? 'ok' : latest.status === 'running' ? 'live' : latest.status === 'failed' ? 'bad' : 'neutral'}>{latest.status}</Badge>}</CardHeader>
+          <CardHeader><CardTitle>Build</CardTitle>{latest && <Badge className="ml-auto" tone={latest.status === 'complete' ? 'ok' : latest.status === 'running' ? 'live' : latest.status === 'failed' ? 'bad' : view.plan?.waiting ? 'primary' : 'neutral'}>{view.plan?.waiting ? 'needs approval' : latest.status === 'blocked' ? 'not started' : latest.status}</Badge>}</CardHeader>
           <CardBody className="flex flex-col gap-3">
             {buildRunning && latest ? (
               <>
                 <Activity runId={latest.runId} />
                 <div><Button size="sm" onClick={() => void api.stopRun(latest.runId).then(refresh)}><Square className="size-3.5" /> Stop</Button></div>
               </>
+            ) : view.plan?.waiting ? (
+              <PlanApproval key={view.row.id} plan={view.plan} busy={busy} onApprove={(note) => void act(() => api.approvePlan(view.row.id, note))} onDismiss={() => void api.dismissPlan(view.row.id).then(refresh)} />
             ) : opened?.prUrl ? (
               <>
                 <p className="text-sm">A draft pull request is open: <Link href={opened.prUrl}>{opened.prUrl.replace('https://github.com/', '')}</Link></p>
@@ -100,11 +103,11 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
                     </>
                   );
                 })()}
-                {latest && !latest.note && latest.status !== 'complete' && <p className="text-sm text-muted-foreground">The last build {latest.status === 'stopped' ? 'was stopped' : 'did not finish'} {ago(latest.startedAt)}.</p>}
+                {latest && !latest.note && latest.status !== 'complete' && latest.status !== 'blocked' && <p className="text-sm text-muted-foreground">The last build {latest.status === 'stopped' ? 'was stopped' : 'did not finish'} {ago(latest.startedAt)}.</p>}
                 {latest?.status === 'complete' && !latest.prUrl && /could not open the pull request/.test(latest.note ?? '') && (
                   <div><Button variant="primary" size="sm" disabled={busy} onClick={() => void act(() => api.retryPullRequest(view.row.id))}><GitPullRequest className="size-4" /> Open the pull request</Button></div>
                 )}
-                {latest?.branch && <p className="text-xs text-muted-foreground">Branch <span className="font-mono">{latest.branch}</span> was left in your clone and is not reused.</p>}
+                {latest?.branch && latest.status !== 'blocked' && <p className="text-xs text-muted-foreground">Branch <span className="font-mono">{latest.branch}</span> was left in your clone and is not reused.</p>}
                 {t && !t.error && (
                   <>
                     {repos?.length === 0 && <p className="text-sm text-muted-foreground">Add the repository this ticket is about in Settings, then build it here.</p>}
@@ -115,12 +118,18 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
                           {repos.map((r) => <option key={r} value={r}>{r}</option>)}
                         </select>
                       )}
-                      <Button variant="primary" size="sm" disabled={busy || (!!repos && !repo)} onClick={build}><Hammer className="size-4" /> {latest ? 'Build again' : 'Build this ticket'}</Button>
+                      <Button variant="primary" size="sm" disabled={busy || (!!repos && !repo)} onClick={build}><Hammer className="size-4" /> {view.plan ? 'Build the approved plan' : latest && latest.status !== 'blocked' ? 'Build again' : 'Build this ticket'}</Button>
                     </div>
-                    <p className="text-xs text-muted-foreground">Works in its own checkout{repos?.length === 1 ? ` of ${repo}` : ''} on a new branch, then opens a draft pull request. Nothing is merged or marked ready for you.</p>
+                    <p className="text-xs text-muted-foreground">Works in its own checkout{repos?.length === 1 ? ` of ${repo}` : ''} on a new branch, then opens a draft pull request. If a wrong guess would be costly, it stops with a plan for you first. Nothing is merged or marked ready for you.</p>
                   </>
                 )}
               </>
+            )}
+            {view.plan && !view.plan.waiting && (
+              <details className="text-sm">
+                <summary className="cursor-pointer text-muted-foreground">The plan you approved</summary>
+                <div className="mt-2"><PlanText plan={view.plan} /></div>
+              </details>
             )}
             {msg && <p role={msg.ok ? 'status' : 'alert'} className={msg.ok ? 'text-xs text-muted-foreground' : 'text-sm text-bad'}>{msg.text}</p>}
           </CardBody>

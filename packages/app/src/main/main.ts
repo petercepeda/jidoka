@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { activityLog, autoSendReplies, composition, readResolution, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, buildInbox, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
+import { activityLog, autoSendReplies, composition, readPlan, readResolution, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, buildInbox, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
 import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, httpFetch, readTail, spawnProcess, trackedFiles } from '@jidoka/adapters';
 import { IPC, type AddResult, type Candidate, type AuditView, type BacklogRow, type BacklogView, type BuildView, type CheckoutCandidate, type JiraTokenState, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
 
@@ -166,8 +166,9 @@ async function workItem(id: string): Promise<WorkItemView | undefined> {
     runId: r.id, status: r.status, startedAt: r.startedAt,
     ...(r.effectiveBranch ?? r.branch ? { branch: (r.effectiveBranch ?? r.branch)! } : {}),
     ...(r.prUrl ? { prUrl: r.prUrl } : {}),
-    ...(r.findings ? { note: r.findings } : {}),
+    ...(r.findings && !readPlan(r.findings) ? { note: r.findings } : {}),
   }));
+  const planned = item && item.planState !== 'none' ? getCtx().service.planOf(id) : undefined;
   const live = st.runsForWorkItem(id).filter((r) => r.status === 'running').pop();
   const ticket = item?.ticket && isIssueItem(item) ? await ticketView(item.ticket.key) : undefined;
   const lastRepo = builds.length ? st.runsForWorkItem(id).filter((r) => r.kind === 'implement' && r.repo).pop()?.repo : undefined;
@@ -182,7 +183,7 @@ async function workItem(id: string): Promise<WorkItemView | undefined> {
   const resolveNote = lastResolve && lastResolve.status !== 'running' && !resolution
     ? (lastResolve.status === 'complete' ? lastResolve.findings?.trim() : lastResolve.status === 'stopped' ? undefined : `The run ${lastResolve.status}${lastResolve.findings?.trim() ? `: ${lastResolve.findings.trim()}` : '.'}`) || undefined
     : undefined;
-  return { row, reviews: reviewDraftViews(st.draftsForWorkItem(id)), replies: replyDraftViews(st.draftsForWorkItem(id)), builds, history: runHistory(st.runsForWorkItem(id)), ...(pr ? { prUrl: pr.url } : {}), ...(addressNote ? { addressNote } : {}), ...(resolution && lastResolve?.finishedAt ? { resolution: { at: lastResolve.finishedAt, result: resolution } } : {}), ...(resolveNote ? { resolveNote } : {}), ...(live ? { active: { runId: live.id, kind: live.kind, startedAt: live.startedAt } } : {}), ...(ticket ? { ticket } : {}), ...(buildRepos ? { buildRepos } : {}) };
+  return { row, reviews: reviewDraftViews(st.draftsForWorkItem(id)), replies: replyDraftViews(st.draftsForWorkItem(id)), builds, history: runHistory(st.runsForWorkItem(id)), ...(planned ? { plan: { ...planned.plan, waiting: item!.planState === 'awaiting_approval' } } : {}), ...(pr ? { prUrl: pr.url } : {}), ...(addressNote ? { addressNote } : {}), ...(resolution && lastResolve?.finishedAt ? { resolution: { at: lastResolve.finishedAt, result: resolution } } : {}), ...(resolveNote ? { resolveNote } : {}), ...(live ? { active: { runId: live.id, kind: live.kind, startedAt: live.startedAt } } : {}), ...(ticket ? { ticket } : {}), ...(buildRepos ? { buildRepos } : {}) };
 }
 
 /**
@@ -294,6 +295,11 @@ app.whenReady().then(() => {
     const r = await getCtx().service.startBuild(String(workItemId), repo ? { repo } : {});
     return r.ok ? { ok: true, notes: r.notes } : { ok: false, error: r.error };
   });
+  ipcMain.handle(IPC.approvePlan, async (_e, workItemId: string, note?: string) => {
+    const r = await getCtx().service.approvePlan(String(workItemId), typeof note === 'string' ? note : undefined);
+    return r.ok ? { ok: true, notes: r.notes } : { ok: false, error: r.error };
+  });
+  ipcMain.handle(IPC.dismissPlan, (_e, workItemId: string) => getCtx().service.dismissPlan(String(workItemId)));
   ipcMain.handle(IPC.retryPr, async (_e, workItemId: string) => {
     const r = await getCtx().service.retryPullRequest(String(workItemId));
     return r.ok ? { ok: true, notes: [] } : { ok: false, error: r.error };

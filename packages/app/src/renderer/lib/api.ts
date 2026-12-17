@@ -27,6 +27,8 @@ function browserDemo(): JidokaApi {
     listBacklog: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
     addItem: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
     startBuild: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
+    approvePlan: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
+    dismissPlan: async () => {},
     retryPullRequest: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
     reviewPullRequest: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
     prStatus: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),

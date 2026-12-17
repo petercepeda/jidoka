@@ -5,6 +5,7 @@ import type { ReplyDraftContent, ReplyDraftView, SendRepliesResult } from '@jido
 import type { Composition } from '@jidoka/core/composition';
 import type { Resolution } from '@jidoka/core/resolution';
 import type { HistoryRow } from '@jidoka/core/history';
+import type { BuildPlan } from '@jidoka/core/plan';
 
 import type { RunKind, RunStatus } from '@jidoka/core/model';
 
@@ -29,6 +30,8 @@ export interface WorkItemView {
   /** For a Jira ticket, which does not say where its code lives: its product's repositories, or every configured one when it is in no product, and the one it was last built in. */
   buildRepos?: { options: string[]; last?: string };
   builds: BuildView[];
+  /** The plan a build stopped with: waiting for the person, or already approved by them. */
+  plan?: BuildPlan & { waiting: boolean };
   /** Every run on this work item, newest first. Their logs are read one at a time, when opened. */
   history: HistoryRow[];
   active?: ActiveRun;
@@ -91,7 +94,10 @@ export interface JidokaApi {
   listBacklog(source: string): Promise<BacklogView>;
   /** Adds one issue (files it) or pull request (starts a review) by number, on a configured repository. */
   addItem(repo: string, kind: 'issue' | 'pr', number: number): Promise<AddResult>;
-  /** Implements the work item's ticket on its own branch and opens a draft pull request. `repo` is for a Jira ticket, which does not name one. */
+  /** Approves the plan a build stopped with and builds it. `note` is anything the person wants done differently. */
+  approvePlan(workItemId: string, note?: string): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
+  dismissPlan(workItemId: string): Promise<void>;
+  /** Implements the work item's ticket on its own branch and opens a draft pull request, or stops with a plan when it needs approval first. `repo` is for a Jira ticket, which does not name one. */
   startBuild(workItemId: string, repo?: string): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
   /** For a build that finished and pushed but whose pull request did not open: tries opening it again, without rebuilding. */
   retryPullRequest(workItemId: string): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
@@ -133,4 +139,4 @@ export interface JidokaApi {
   onChange(cb: () => void): () => void;
 }
 
-export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', listBacklog: 'jidoka:list-backlog', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', prStatus: 'jidoka:pr-status', resolveConflicts: 'jidoka:resolve-conflicts', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', openRun: 'jidoka:open-run', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', testJira: 'jidoka:test-jira', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;
+export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', listBacklog: 'jidoka:list-backlog', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', approvePlan: 'jidoka:approve-plan', dismissPlan: 'jidoka:dismiss-plan', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', prStatus: 'jidoka:pr-status', resolveConflicts: 'jidoka:resolve-conflicts', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', openRun: 'jidoka:open-run', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', testJira: 'jidoka:test-jira', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;
