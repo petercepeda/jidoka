@@ -17,7 +17,7 @@ const input = 'h-9 w-full rounded-lg border border-border bg-muted/50 px-3 text-
 type Row = { id: number; repo: string; path: string; check?: { exists: boolean; isGitRepo: boolean } };
 type ProductRow = { name: string; project: string; components: string; repoIds: number[] };
 /** The kinds of run the app can start today. */
-const MODEL_KINDS: RunKind[] = ['implement', 'refine', 'review', 'address_comments', 'fix_checks', 'resolve_conflicts'];
+const MODEL_KINDS: RunKind[] = ['implement', 'refine', 'decompose', 'review', 'address_comments', 'fix_checks', 'resolve_conflicts'];
 type Form = { rows: Row[]; products: ProductRow[]; models: Partial<Record<RunKind, string>>; workRoot: string; claudePath: string; ghPath: string; maxPermission: PermissionMode; disclosure: string; notifications: boolean; jiraUrl: string; jiraEmail: string; jiraProject: string; jiraEstimate: string; /** Only what was just typed. The saved token never comes back to the page. */ jiraToken: string };
 
 const toForm = (s: Settings): Form => ({

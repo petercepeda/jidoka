@@ -4,6 +4,7 @@ import type { LineSource, ProposedLine } from '@jidoka/core/refinement';
 import { GRADE_TONE } from '@/lib/attention';
 import { api } from '@/lib/api';
 import type { RefineChanges, TicketUpdatePreview, WorkItemView } from '../../shared/api';
+import { Choices, decisionsOf } from './choices';
 import { TicketUpdate } from './ticket-update';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
@@ -28,7 +29,7 @@ export function RefineCard({ view, busy, onRefine, refresh }: { view: WorkItemVi
   const r = view.refinement;
   if (!r) return null;
   const { content: c } = r;
-  const decisions = c.questions.flatMap((q) => (picked[q.question] ? [{ question: q.question, choice: picked[q.question]! }] : []));
+  const decisions = decisionsOf(c.questions, picked);
   const changes = decisions.length > 0 || !!note.trim();
   const copy = async () => { try { await api.copyRefinement(r.id); setCopied('yes'); } catch { setCopied('failed'); } refresh(); };
   const review = async () => {
@@ -64,23 +65,7 @@ export function RefineCard({ view, busy, onRefine, refresh }: { view: WorkItemVi
             <ul className="mt-1 flex list-disc flex-col gap-1 pl-5">{c.open.map((q, i) => <li key={i} className="break-words">{q}</li>)}</ul>
           </section>
         )}
-        {c.questions.map((q) => (
-          <fieldset key={q.question} className="text-sm">
-            <legend className="font-medium">{q.question}</legend>
-            <div className="mt-2 flex flex-wrap gap-2">
-              {q.options.map((o) => {
-                const on = picked[q.question] === o.label;
-                return (
-                  <button key={o.label} type="button" aria-pressed={on} onClick={() => setPicked(({ [q.question]: was, ...rest }) => (was === o.label ? rest : { ...rest, [q.question]: o.label }))}
-                    className={`max-w-full rounded-lg border px-3 py-1.5 text-left focus-visible:outline-2 focus-visible:outline-primary ${on ? 'border-primary bg-primary/10' : 'border-border hover:bg-accent'}`}>
-                    {o.label}{o.recommended && <span className="text-xs text-muted-foreground"> · recommended</span>}
-                    {o.detail && <span className="block text-xs text-muted-foreground">{o.detail}</span>}
-                  </button>
-                );
-              })}
-            </div>
-          </fieldset>
-        ))}
+        <Choices questions={c.questions} picked={picked} onPick={setPicked} />
         <textarea aria-label="What to change in the proposed text" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Anything to change? (optional)"
           className="w-full rounded-lg border border-border bg-muted/50 px-3 py-2 text-sm focus-visible:outline-2 focus-visible:outline-primary" />
         {confirm && !again ? (

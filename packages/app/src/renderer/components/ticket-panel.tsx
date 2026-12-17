@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { GitPullRequest, Hammer, PenLine, Play, Square } from 'lucide-react';
+import { GitPullRequest, Hammer, PenLine, Play, Scissors, Square } from 'lucide-react';
 import { projectOfKey } from '@jidoka/core/ticket-keys';
 import { api } from '@/lib/api';
 import { GRADE_TONE } from '@/lib/attention';
@@ -13,12 +13,13 @@ import { Link } from './ui/link';
 import { PlanApproval, PlanText } from './plan-card';
 import { RefineCard } from './refine-card';
 import { SignIn } from './sign-in';
+import { SplitCard } from './split-card';
 import { Activity } from './active-run';
 import { Card, CardBody, CardHeader, CardTitle } from './ui/card';
 
 export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: () => void }) {
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ ok: boolean; text: string; /** The card it belongs to, when not the Build card. */ about?: 'refine' }>();
+  const [msg, setMsg] = useState<{ ok: boolean; text: string; /** The card it belongs to, when not the Build card. */ about?: 'ticket' }>();
   /** The build whose "not signed in" failure has since been fixed, so the card stops saying so. */
   const [signedInFor, setSignedInFor] = useState<string>();
   const t = view.ticket;
@@ -34,7 +35,9 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
   const repo = repos?.length === 1 ? repos[0] : usual && repos?.includes(usual) ? usual : undefined;
   const build = () => { if (repo) setPref(prefKey, repo); void act(() => api.startBuild(view.row.id, repo)); };
 
-  const refine = (changes?: RefineChanges) => { if (repo) setPref(prefKey, repo); void act(() => api.startRefine(view.row.id, repo, changes), 'refine'); };
+  const refine = (changes?: RefineChanges) => { if (repo) setPref(prefKey, repo); void act(() => api.startRefine(view.row.id, repo, changes), 'ticket'); };
+  const split = (changes?: RefineChanges) => { if (repo) setPref(prefKey, repo); void act(() => api.startSplit(view.row.id, repo, changes), 'ticket'); };
+  const canRefine = !view.refinement || !!view.refinement.content.written, canSplit = !view.split;
   const picker = repos && repos.length > 1 && (
     <select aria-label="Repository this ticket is about" value={repo ?? ''} onChange={(e) => setPicked(e.target.value)} className="h-8 max-w-64 rounded-lg border border-border bg-muted/50 px-2 text-sm focus-visible:outline-2 focus-visible:outline-primary">
       <option value="" disabled>Choose a repository</option>
@@ -42,7 +45,7 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
     </select>
   );
 
-  const act = async (fn: () => Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>, about?: 'refine') => {
+  const act = async (fn: () => Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>, about?: 'ticket') => {
     setBusy(true); setMsg(undefined);
     try {
       const r = await fn();
@@ -79,15 +82,17 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
                   <p className="mt-2 whitespace-pre-wrap text-muted-foreground">{t.description.trim() || '(no description)'}</p>
                 </details>
                 {view.refineNote && <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{view.refineNote}</p>}
+                {view.splitNote && <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{view.splitNote}</p>}
                 {view.refinement?.content.written && <p role="status" className="text-sm text-ok">✓ Updated with the proposed text {ago(view.refinement.content.written.at)}.</p>}
-                {(!view.refinement || view.refinement.content.written) && !opened && repos?.length !== 0 && (
+                {(canRefine || canSplit) && !opened && repos?.length !== 0 && (
                   <div className="flex flex-wrap items-center gap-2">
                     {!repo && picker}
-                    <Button size="sm" disabled={busy || !!active || (!!repos && !repo)} onClick={() => refine()}><PenLine className="size-4" /> {view.refinement ? 'Refine again' : 'Refine this ticket'}</Button>
-                    <span className="text-xs text-muted-foreground">Reads the code and proposes clearer text for you to read.</span>
+                    {canRefine && <Button size="sm" disabled={busy || !!active || (!!repos && !repo)} onClick={() => refine()}><PenLine className="size-4" /> {view.refinement ? 'Refine again' : 'Refine this ticket'}</Button>}
+                    {canSplit && <Button size="sm" disabled={busy || !!active || (!!repos && !repo)} onClick={() => split()}><Scissors className="size-4" /> Split this ticket</Button>}
+                    <span className="text-xs text-muted-foreground">Reads the code and proposes {canRefine && canSplit ? 'clearer text or smaller tickets' : canRefine ? 'clearer text' : 'smaller tickets'} for you to read.</span>
                   </div>
                 )}
-                {msg?.about === 'refine' && <p role={msg.ok ? 'status' : 'alert'} className={msg.ok ? 'text-xs text-muted-foreground' : 'text-sm text-bad'}>{msg.text}</p>}
+                {msg?.about === 'ticket' && <p role={msg.ok ? 'status' : 'alert'} className={msg.ok ? 'text-xs text-muted-foreground' : 'text-sm text-bad'}>{msg.text}</p>}
               </>
             )}
           </CardBody>
@@ -95,6 +100,7 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
       )}
 
       {!opened && !view.refinement?.content.written && <RefineCard key={view.refinement?.id} view={view} busy={busy || !!active} onRefine={refine} refresh={refresh} />}
+      {!opened && <SplitCard key={view.split?.id} view={view} busy={busy || !!active} onSplit={split} refresh={refresh} />}
 
       {(t || view.builds.length > 0) && (
         <Card>

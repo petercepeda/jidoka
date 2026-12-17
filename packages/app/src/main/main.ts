@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, refinementText, refinementView, previewTicketUpdate, updateTicket, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, gather, PrWatcher, runNotice, buildInbox, buildToContinue, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Notice, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
+import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, refinementText, refinementView, previewTicketUpdate, updateTicket, createSplit, editPiece, previewSplit, splitView, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, gather, PrWatcher, runNotice, buildInbox, buildToContinue, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Notice, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
 import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, handedOn, httpFetch, readTail, spawnProcess, trackedFiles } from '@jidoka/adapters';
 import { IPC, type AddResult, type Candidate, type AuditView, type BacklogRow, type BacklogView, type BuildView, type CheckoutCandidate, type JiraTokenState, type RefineChanges, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
 
@@ -222,14 +222,18 @@ async function workItem(id: string): Promise<WorkItemView | undefined> {
   const unfinished = buildToContinue(st.runsForWorkItem(id));
   const live = st.runsForWorkItem(id).filter((r) => r.status === 'running').pop();
   const ticket = item?.ticket && isIssueItem(item) ? await ticketView(item.ticket.key) : undefined;
-  const lastRepo = st.runsForWorkItem(id).filter((r) => (r.kind === 'implement' || r.kind === 'refine') && r.repo).pop()?.repo;
+  const lastRepo = st.runsForWorkItem(id).filter((r) => ['implement', 'refine', 'decompose'].includes(r.kind) && r.repo).pop()?.repo;
   const buildRepos = item?.ticket?.provider === 'jira' ? { options: (ticket?.product?.repos.length ? [...ticket.product.repos] : Object.keys(getCtx().settings.repos)).sort(), ...(lastRepo ? { last: lastRepo } : {}) } : undefined;
   const proposal = refinementView(st.draftsForWorkItem(id));
   // Scored the same way as the ticket itself, so "better" is counted and not claimed (E1).
   const source = proposal && item?.ticket ? ticketCache.get(item.ticket.key)?.ticket : undefined;
   const readiness = proposal && source ? (await scoreTicket({ ...source, title: proposal.content.title ?? source.title, description: refinementText(proposal.content) }, repoFiles)).audit.readiness : undefined;
-  const lastRefine = st.runsForWorkItem(id).filter((r) => r.kind === 'refine').pop();
-  const refineNote = lastRefine?.status === 'failed' ? lastRefine.findings?.trim() || 'The refinement did not finish.' : lastRefine?.status === 'complete' && !lastRefine.findings?.trim() ? 'The refinement ended without proposing anything.' : undefined;
+  const proposalNote = (kind: 'refine' | 'decompose', name: string) => {
+    const last = st.runsForWorkItem(id).filter((r) => r.kind === kind).pop();
+    return last?.status === 'failed' ? last.findings?.trim() || `The ${name} did not finish.` : last?.status === 'complete' && !last.findings?.trim() ? `The ${name} ended without proposing anything.` : undefined;
+  };
+  const refineNote = proposalNote('refine', 'refinement'), splitNote = proposalNote('decompose', 'split');
+  const split = splitView(st.draftsForWorkItem(id));
   const pr = getCtx().service.prRef(id);
   const lastAddress = st.runsForWorkItem(id).filter((r) => r.kind === 'address_comments').pop();
   const addressNote = lastAddress && lastAddress.status !== 'running' && lastAddress.status !== 'stopped'
@@ -245,7 +249,7 @@ async function workItem(id: string): Promise<WorkItemView | undefined> {
   const fixNote = lastFix && lastFix.status !== 'running' && lastFix.status !== 'stopped' && !fixes
     ? (lastFix.status === 'complete' ? lastFix.findings?.trim() : `The run ${lastFix.status}${lastFix.findings?.trim() ? `: ${lastFix.findings.trim()}` : '.'}`) || undefined
     : undefined;
-  return { row, reviews: reviewDraftViews(st.draftsForWorkItem(id)), replies: replyDraftViews(st.draftsForWorkItem(id)), builds, history: runHistory(st.runsForWorkItem(id)), canContinue: !!unfinished && fs.existsSync(unfinished.checkoutPath), ...(planned ? { plan: { ...planned.plan, waiting: item!.planState === 'awaiting_approval' } } : {}), ...(proposal ? { refinement: { ...proposal, ...(readiness ? { readiness } : {}) } } : {}), ...(refineNote ? { refineNote } : {}), ...(pr ? { prUrl: pr.url } : {}), ...(addressNote ? { addressNote } : {}), ...(resolution && lastResolve?.finishedAt ? { resolution: { at: lastResolve.finishedAt, result: resolution } } : {}), ...(resolveNote ? { resolveNote } : {}), ...(fixes && lastFix?.finishedAt ? { fixes: { at: lastFix.finishedAt, result: fixes } } : {}), ...(fixNote ? { fixNote } : {}), ...(live ? { active: { runId: live.id, kind: live.kind, startedAt: live.startedAt } } : {}), ...(ticket ? { ticket } : {}), ...(buildRepos ? { buildRepos } : {}) };
+  return { row, reviews: reviewDraftViews(st.draftsForWorkItem(id)), replies: replyDraftViews(st.draftsForWorkItem(id)), builds, history: runHistory(st.runsForWorkItem(id)), canContinue: !!unfinished && fs.existsSync(unfinished.checkoutPath), ...(planned ? { plan: { ...planned.plan, waiting: item!.planState === 'awaiting_approval' } } : {}), ...(proposal ? { refinement: { ...proposal, ...(readiness ? { readiness } : {}) } } : {}), ...(refineNote ? { refineNote } : {}), ...(split ? { split } : {}), ...(splitNote ? { splitNote } : {}), ...(pr ? { prUrl: pr.url } : {}), ...(addressNote ? { addressNote } : {}), ...(resolution && lastResolve?.finishedAt ? { resolution: { at: lastResolve.finishedAt, result: resolution } } : {}), ...(resolveNote ? { resolveNote } : {}), ...(fixes && lastFix?.finishedAt ? { fixes: { at: lastFix.finishedAt, result: fixes } } : {}), ...(fixNote ? { fixNote } : {}), ...(live ? { active: { runId: live.id, kind: live.kind, startedAt: live.startedAt } } : {}), ...(ticket ? { ticket } : {}), ...(buildRepos ? { buildRepos } : {}) };
 }
 
 /**
@@ -317,7 +321,7 @@ app.whenReady().then(() => {
   ipcMain.handle(IPC.sample, () => { seedDemo(getStore()); return inbox(); });
   ipcMain.handle(IPC.workItem, (_e, id: string) => workItem(id));
   ipcMain.handle(IPC.sendReview, (_e, draftId: string, content: ReviewDraftContent, replace?: boolean) => sendReviewDraft({ store: getStore(), forge: getCtx().forge, ...(getCtx().settings.disclosure ? { disclosure: getCtx().settings.disclosure } : {}) }, draftId, content, replace ? { replace: true } : {}));
-  ipcMain.handle(IPC.discard, (_e, draftId: string) => getStore().setDraftStatus(draftId, 'discarded'));
+  ipcMain.handle(IPC.discard, (_e, draftId: string) => { getStore().setDraftStatus(draftId, 'discarded'); changed(); });
   ipcMain.handle(IPC.addLink, (_e, text: string) => addByText(String(text)));
   ipcMain.handle(IPC.addItem, (_e, repo: string, kind: 'issue' | 'pr', number: number) => {
     // Built from a configured repository, never from free text, so the address can only point at one of them.
@@ -361,14 +365,26 @@ app.whenReady().then(() => {
     const r = await getCtx().service.startBuild(String(workItemId), repo ? { repo } : {});
     return r.ok ? { ok: true, notes: r.notes } : { ok: false, error: r.error };
   });
-  ipcMain.handle(IPC.startRefine, async (_e, workItemId: string, chosen?: string, changes?: RefineChanges) => {
+  /** The repository to read, and what the person typed, for a run that proposes something about a ticket. */
+  const proposalInput = (chosen?: string, changes?: RefineChanges) => {
     const repos = Object.keys(getCtx().settings.repos);
     const repo = chosen ?? (repos.length === 1 ? repos[0] : undefined);
-    if (repo !== undefined && !repos.includes(String(repo))) return { ok: false, error: `${String(repo)} is not one of your repositories. Add it in Settings.` };
+    if (repo !== undefined && !repos.includes(String(repo))) return { error: `${String(repo)} is not one of your repositories. Add it in Settings.` };
+    const decisions = (Array.isArray(changes?.decisions) ? changes.decisions : []).map((d) => ({ question: String(d.question), choice: String(d.choice) }));
+    return { ...(repo ? { repo } : {}), decisions, ...(typeof changes?.note === 'string' ? { note: changes.note } : {}) };
+  };
+  ipcMain.handle(IPC.startRefine, async (_e, workItemId: string, chosen?: string, changes?: RefineChanges) => {
+    const input = proposalInput(chosen, changes);
+    if ('error' in input) return { ok: false, error: input.error };
     const key = getStore().getWorkItem(String(workItemId))?.ticket?.key;
     const gaps = key ? (await ticketView(key)).audit?.asks.map((a) => `${a.title}. ${a.asks}`) : undefined;
-    const decisions = (Array.isArray(changes?.decisions) ? changes.decisions : []).map((d) => ({ question: String(d.question), choice: String(d.choice) }));
-    const r = await getCtx().service.startRefine(String(workItemId), { ...(repo ? { repo } : {}), ...(gaps ? { gaps } : {}), decisions, ...(typeof changes?.note === 'string' ? { note: changes.note } : {}) });
+    const r = await getCtx().service.startRefine(String(workItemId), { ...input, ...(gaps ? { gaps } : {}) });
+    return r.ok ? { ok: true, notes: r.notes } : { ok: false, error: r.error };
+  });
+  ipcMain.handle(IPC.startSplit, async (_e, workItemId: string, chosen?: string, changes?: RefineChanges) => {
+    const input = proposalInput(chosen, changes);
+    if ('error' in input) return { ok: false, error: input.error };
+    const r = await getCtx().service.startSplit(String(workItemId), input);
     return r.ok ? { ok: true, notes: r.notes } : { ok: false, error: r.error };
   });
   const ticketWrites = () => { const c = getCtx(); return { store: getStore(), tickets: c.tickets, ...(c.settings.disclosure ? { disclosure: c.settings.disclosure } : {}) }; };
@@ -380,6 +396,19 @@ app.whenReady().then(() => {
   ipcMain.handle(IPC.updateTicket, async (_e, draftId: string) => {
     const r = await updateTicket(ticketWrites(), String(draftId));
     ticketCache.clear(); // written, or found to have changed: either way what was read before is old
+    changed();
+    return r;
+  });
+  const picksOf = (picks: unknown) => (Array.isArray(picks) ? picks.filter((n): n is number => Number.isInteger(n)) : []);
+  ipcMain.handle(IPC.editPiece, (_e, draftId: string, index: number, to: { title: string; text: string }) => editPiece(ticketWrites(), String(draftId), Number(index), { title: String(to?.title ?? ''), text: String(to?.text ?? '') }));
+  ipcMain.handle(IPC.previewSplit, async (_e, draftId: string, picks: number[]) => {
+    const p = await previewSplit(ticketWrites(), String(draftId), picksOf(picks));
+    if (!p.ok && p.already) changed();
+    return p;
+  });
+  ipcMain.handle(IPC.createSplit, async (_e, draftId: string, picks: number[]) => {
+    const r = await createSplit(ticketWrites(), String(draftId), picksOf(picks));
+    ticketCache.clear();
     changed();
     return r;
   });
