@@ -4,6 +4,7 @@ import type { ReviewDraftContent, ReviewDraftView, SendReviewResult } from '@jid
 import type { ReplyDraftContent, ReplyDraftView, SendRepliesResult } from '@jidoka/core/replies';
 import type { Composition } from '@jidoka/core/composition';
 import type { Resolution } from '@jidoka/core/resolution';
+import type { HistoryRow } from '@jidoka/core/history';
 
 import type { RunKind, RunStatus } from '@jidoka/core/model';
 
@@ -26,6 +27,8 @@ export interface WorkItemView {
   /** Present for work items that came from an issue. */
   ticket?: TicketView;
   builds: BuildView[];
+  /** Every run on this work item, newest first. Their logs are read one at a time, when opened. */
+  history: HistoryRow[];
   active?: ActiveRun;
   /** The pull request this work item is about, when there is one. */
   prUrl?: string;
@@ -38,6 +41,8 @@ export interface WorkItemView {
   /** How the last conflict-resolving run ended, when it pushed nothing. */
   resolveNote?: string;
 }
+/** What a run did, in the live card's words. No log kept, and a log that could not be read, are different answers. */
+export type RunLogView = { kind: 'found'; lines: string[]; /** Only the end of a long log was read. */ truncated: boolean } | { kind: 'absent' } | { kind: 'unavailable'; error?: string };
 /** One open issue or pull request on a configured repository, for choosing from a list. */
 export interface Candidate {
   kind: 'issue' | 'pr';
@@ -93,6 +98,8 @@ export interface JidokaApi {
   stopRun(runId: string): Promise<boolean>;
   /** What a running run is doing right now, read from its event stream. */
   runActivity(runId: string): Promise<{ line?: string; steps: number }>;
+  /** Reads one run's log. Opening a finished run also records that the person has seen it, so a failure stops asking for attention. */
+  openRun(runId: string): Promise<RunLogView>;
   getSettings(): Promise<{ settings: Settings; problems: string[] }>;
   saveSettings(s: Settings): Promise<{ ok: true; note?: string } | { ok: false; problems: string[] }>;
   /** Native folder picker. Undefined when cancelled. */
@@ -110,4 +117,4 @@ export interface JidokaApi {
   onChange(cb: () => void): () => void;
 }
 
-export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', prStatus: 'jidoka:pr-status', resolveConflicts: 'jidoka:resolve-conflicts', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;
+export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', prStatus: 'jidoka:pr-status', resolveConflicts: 'jidoka:resolve-conflicts', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', openRun: 'jidoka:open-run', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;

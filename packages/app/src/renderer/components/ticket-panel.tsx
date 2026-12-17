@@ -1,19 +1,16 @@
 import { useState } from 'react';
-import { ExternalLink, GitPullRequest, Hammer, Square } from 'lucide-react';
+import { GitPullRequest, Hammer, Square } from 'lucide-react';
 import { api } from '@/lib/api';
 import { ago } from '@/lib/utils';
 import type { WorkItemView } from '../../shared/api';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
+import { Link } from './ui/link';
 import { SignIn } from './sign-in';
 import { Activity } from './active-run';
 import { Card, CardBody, CardHeader, CardTitle } from './ui/card';
 
 const GRADE_TONE = { ready: 'ok', needs_pass: 'primary', not_ready: 'bad' } as const;
-
-function Link({ href, children }: { href: string; children: React.ReactNode }) {
-  return <a href={href} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary hover:underline">{children}<ExternalLink className="size-3" /></a>;
-}
 
 export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: () => void }) {
   const [busy, setBusy] = useState(false);

@@ -2,9 +2,9 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { autoSendReplies, composition, readResolution, DEFAULT_SETTINGS, GRADE_LABELS, RunService, auditTicket, buildRubric, isIssueItem, latestActivity, parseIssueRef, parseStream, SqliteStore, allowedModesFor, buildInbox, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, type Settings, type Store } from '@jidoka/core';
-import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, execCommand, spawnProcess } from '@jidoka/adapters';
-import { IPC, type AddResult, type Candidate, type AuditView, type BuildView, type CheckoutCandidate, type TicketView, type WorkItemView } from '../shared/api';
+import { activityLog, autoSendReplies, composition, readResolution, DEFAULT_SETTINGS, GRADE_LABELS, RunService, auditTicket, buildRubric, isIssueItem, latestActivity, parseIssueRef, parseStream, SqliteStore, allowedModesFor, buildInbox, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, type Settings, type Store } from '@jidoka/core';
+import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, execCommand, readTail, spawnProcess } from '@jidoka/adapters';
+import { IPC, type AddResult, type Candidate, type AuditView, type BuildView, type CheckoutCandidate, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
 
 // One process owns the store and background work (A6).
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -14,6 +14,7 @@ const dbPath = () => path.join(app.getPath('userData'), 'jidoka.db');
 const getStore = (): Store => (store ??= SqliteStore.open(dbPath()));
 const inbox = () => { const s = getStore(); return buildInbox({ workItems: s.listWorkItems(), runs: s.listRuns(), drafts: s.listWorkItems().flatMap((w) => s.draftsForWorkItem(w.id)) }); };
 
+const runLogPath = (runId: string) => path.join(app.getPath('userData'), 'runs', `${runId.replace(/[^\w-]/g, '')}.jsonl`);
 const settingsPath = () => path.join(app.getPath('userData'), 'settings.json');
 
 /** Reads settings.json, keeping what is usable. A missing file is simply the defaults; a broken one is reported, never thrown. */
@@ -116,7 +117,7 @@ async function workItem(id: string): Promise<WorkItemView | undefined> {
   const resolveNote = lastResolve && lastResolve.status !== 'running' && !resolution
     ? (lastResolve.status === 'complete' ? lastResolve.findings?.trim() : lastResolve.status === 'stopped' ? undefined : `The run ${lastResolve.status}${lastResolve.findings?.trim() ? `: ${lastResolve.findings.trim()}` : '.'}`) || undefined
     : undefined;
-  return { row, reviews: reviewDraftViews(st.draftsForWorkItem(id)), replies: replyDraftViews(st.draftsForWorkItem(id)), builds, ...(pr ? { prUrl: pr.url } : {}), ...(addressNote ? { addressNote } : {}), ...(resolution && lastResolve?.finishedAt ? { resolution: { at: lastResolve.finishedAt, result: resolution } } : {}), ...(resolveNote ? { resolveNote } : {}), ...(live ? { active: { runId: live.id, kind: live.kind, startedAt: live.startedAt } } : {}), ...(ticket ? { ticket } : {}) };
+  return { row, reviews: reviewDraftViews(st.draftsForWorkItem(id)), replies: replyDraftViews(st.draftsForWorkItem(id)), builds, history: runHistory(st.runsForWorkItem(id)), ...(pr ? { prUrl: pr.url } : {}), ...(addressNote ? { addressNote } : {}), ...(resolution && lastResolve?.finishedAt ? { resolution: { at: lastResolve.finishedAt, result: resolution } } : {}), ...(resolveNote ? { resolveNote } : {}), ...(live ? { active: { runId: live.id, kind: live.kind, startedAt: live.startedAt } } : {}), ...(ticket ? { ticket } : {}) };
 }
 
 /**
@@ -256,18 +257,16 @@ app.whenReady().then(() => {
   ipcMain.handle(IPC.stopRun, (_e, runId: string) => ctx?.service.stop(String(runId)) ?? false);
   ipcMain.handle(IPC.runActivity, (_e, runId: string) => {
     // Only the tail of the stream: a long run's file is large, and the last events are all that is shown.
-    try {
-      const file = path.join(app.getPath('userData'), 'runs', `${String(runId).replace(/[^\w-]/g, '')}.jsonl`);
-      const size = fs.statSync(file).size;
-      const len = Math.min(size, 256 * 1024);
-      const fd = fs.openSync(file, 'r');
-      try {
-        const buf = Buffer.alloc(len);
-        fs.readSync(fd, buf, 0, len, size - len);
-        const text = buf.toString('utf8');
-        return latestActivity(parseStream(len < size ? text.slice(text.indexOf('\n') + 1) : text));
-      } finally { fs.closeSync(fd); }
-    } catch { return { steps: 0 }; }
+    const tail = readTail(runLogPath(String(runId)), 256 * 1024);
+    return tail.kind === 'found' ? latestActivity(parseStream(tail.value.text)) : { steps: 0 };
+  });
+  ipcMain.handle(IPC.openRun, (_e, runId: string): RunLogView => {
+    const st = getStore();
+    const run = st.getRun(String(runId));
+    if (!run) return { kind: 'absent' };
+    const tail = readTail(runLogPath(run.id), 2 * 1024 * 1024);
+    if (run.status !== 'running') st.updateRun(run.id, { openedAt: new Date().toISOString() });
+    return tail.kind === 'found' ? { kind: 'found', lines: activityLog(parseStream(tail.value.text)).lines, truncated: tail.value.truncated } : tail;
   });
   ipcMain.handle(IPC.getSettings, () => loadSettings());
   ipcMain.handle(IPC.saveSettings, (_e, next: Settings) => {

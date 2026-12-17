@@ -10,6 +10,7 @@ import { ReviewPanel } from './review-panel';
 import { ReplyPanel } from './reply-panel';
 import { ThreadsCard } from './threads-card';
 import { ActiveRunCard } from './active-run';
+import { HistoryPanel } from './history-panel';
 import { TicketPanel } from './ticket-panel';
 import { MakeupCard } from './makeup-card';
 import { ConflictsCard } from './conflicts-card';
@@ -25,6 +26,8 @@ const Stat = ({ label, value, hint, small }: { label: string; value: string; hin
   </Card>
 );
 
+type Tab = 'overview' | 'review' | 'comments' | 'history';
+
 export function Detail({ row }: { row: InboxRow }) {
   const a = ATTENTION[row.attention];
   const data = row.series.map((r, i) => ({ name: `${i + 1}. ${KIND_LABEL[r.kind] ?? r.kind}`, cost: r.costUsd, status: r.status }));
@@ -32,17 +35,18 @@ export function Detail({ row }: { row: InboxRow }) {
   const refresh = useCallback(() => api.workItem(row.id).then(setView), [row.id]);
   useEffect(() => { void refresh(); }, [refresh, row.updatedAt, row.pendingDrafts, row.runCount, row.attention]);
   useEffect(() => { setView(undefined); }, [row.id]);
-  const [tab, setTab] = useState<'overview' | 'review' | 'comments'>('overview');
+  const [tab, setTab] = useState<Tab>('overview');
   const [openThreads, setOpenThreads] = useState<number>();
   const [conflicting, setConflicting] = useState(false);
   useEffect(() => { setTab('overview'); setOpenThreads(undefined); setConflicting(false); }, [row.id]);
   const showReview = !!view && (!!view.prUrl || view.reviews.length > 0);
   // A dot means Jidoka is waiting on you. Counts are counted, not guessed.
   const failedBuild = view?.builds[0]?.status === 'failed' || (!!view?.builds[0]?.note && !view.builds[0].prUrl && view.builds[0].status === 'complete');
-  const tabs: { id: 'overview' | 'review' | 'comments'; label: string; dot?: boolean; count?: number }[] = [
+  const tabs: { id: Tab; label: string; dot?: boolean; count?: number }[] = [
     { id: 'overview', label: 'Overview', dot: failedBuild || conflicting },
     ...(showReview ? [{ id: 'review' as const, label: 'Review', dot: !!view?.reviews.some((r) => r.status === 'draft') }] : []),
     ...(view?.prUrl ? [{ id: 'comments' as const, label: 'Comments', dot: !!view.replies.some((r) => r.status === 'draft') || !!view.addressNote, ...(openThreads !== undefined ? { count: openThreads } : {}) }] : []),
+    { id: 'history', label: 'History', dot: !!view?.history.some((r) => r.unopenedFailure) },
   ];
   const unrecorded = row.series.filter((r) => r.costUsd === undefined).length;
   return (
@@ -136,6 +140,10 @@ export function Detail({ row }: { row: InboxRow }) {
           ))}
         </div>
       )}
+
+      <div role="tabpanel" id="panel-history" aria-labelledby="tab-history" hidden={tab !== 'history'}>
+        {view && <HistoryPanel key={row.id} runs={view.history} onOpened={refresh} />}
+      </div>
     </div>
   );
 }

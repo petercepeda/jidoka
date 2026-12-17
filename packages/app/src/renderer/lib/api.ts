@@ -1,6 +1,7 @@
 import { buildInbox } from '@jidoka/core/inbox';
 import { demoData } from '@jidoka/core/demo';
 import { reviewDraftViews } from '@jidoka/core/review';
+import { runHistory } from '@jidoka/core/history';
 import { DEFAULT_SETTINGS, type Settings } from '@jidoka/core/settings';
 import type { JidokaApi } from '../../shared/api';
 
@@ -16,7 +17,7 @@ function browserDemo(): JidokaApi {
     loadSampleData: async () => inbox(),
     workItem: async (id) => {
       const row = inbox().find((r) => r.id === id);
-      return row ? { row, reviews: reviewDraftViews(d.drafts.filter((x) => x.workItemId === id)), builds: [], replies: [] } : undefined;
+      return row ? { row, reviews: reviewDraftViews(d.drafts.filter((x) => x.workItemId === id)), builds: [], history: runHistory(d.runs.filter((x) => x.workItemId === id)), replies: [] } : undefined;
     },
     sendReview: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
     discardDraft: async () => {},
@@ -35,6 +36,11 @@ function browserDemo(): JidokaApi {
     sendReplies: async () => ({ ok: false, error: 'Demo mode: not connected to GitHub.' }),
     stopRun: async () => false,
     runActivity: async () => ({ steps: 0 }),
+    openRun: async (id) => {
+      const run = d.runs.find((r) => r.id === id);
+      if (run) run.openedAt = new Date().toISOString();
+      return { kind: 'absent' };
+    },
     getSettings: async () => ({ settings: demoSettings, problems: [] }),
     saveSettings: async (next) => { demoSettings = next; return { ok: true }; },
     pickFolder: async () => undefined,

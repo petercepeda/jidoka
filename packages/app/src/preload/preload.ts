@@ -22,6 +22,7 @@ const api: JidokaApi = {
   sendReplies: (draftId, content) => ipcRenderer.invoke(IPC.sendReplies, draftId, content),
   stopRun: (id) => ipcRenderer.invoke(IPC.stopRun, id),
   runActivity: (id) => ipcRenderer.invoke(IPC.runActivity, id),
+  openRun: (id) => ipcRenderer.invoke(IPC.openRun, id),
   getSettings: () => ipcRenderer.invoke(IPC.getSettings),
   saveSettings: (s) => ipcRenderer.invoke(IPC.saveSettings, s),
   pickFolder: (title) => ipcRenderer.invoke(IPC.pickFolder, title),

@@ -46,4 +46,4 @@ Start small and keep it simple. The product is about streamlining and removing u
 
 ## Likely next
 
-Run history tab on a work item (the logs from past builds, reviews and address runs, read from `runs/*.jsonl`, loaded when a row is opened). Jira as a second ticket provider. Issue write-back, which needs the H1 confirmation. A repo picker in Settings.
+Jira as a second ticket provider. Issue write-back, which needs the H1 confirmation. A repo picker in Settings.

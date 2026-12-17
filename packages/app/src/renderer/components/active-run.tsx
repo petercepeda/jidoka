@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type HTMLAttributes } from 'react';
 import { Square } from 'lucide-react';
 import { api } from '@/lib/api';
 import { KIND_LABEL } from '@/lib/attention';
@@ -6,6 +6,11 @@ import type { ActiveRun } from '../../shared/api';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card, CardBody, CardHeader, CardTitle } from './ui/card';
+
+/** One thing the agent did, as the live card and the run history both show it. */
+export function ActivityLine({ children, ...p }: HTMLAttributes<HTMLParagraphElement>) {
+  return <p className="truncate text-sm text-muted-foreground" {...p}>{children}</p>;
+}
 
 /** What the agent is doing right now. Polls only while a run is live. */
 export function Activity({ runId }: { runId: string }) {
@@ -17,7 +22,7 @@ export function Activity({ runId }: { runId: string }) {
     const t = setInterval(tick, 2500);
     return () => { alive = false; clearInterval(t); };
   }, [runId]);
-  return <p className="truncate text-sm text-muted-foreground" aria-live="polite">{line ?? 'Starting…'}</p>;
+  return <ActivityLine aria-live="polite">{line ?? 'Starting…'}</ActivityLine>;
 }
 
 
