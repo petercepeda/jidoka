@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addDetachedWorktree, addWorktree, excludeToolDir, prepareBase, resolveBase, syncBranch, type Exec, type GitCtx } from '../src/index.js';
+import { addDetachedWorktree, addWorktree, excludeToolDir, prepareBase, resolveBase, syncBranch, trackedFiles, type Exec, type GitCtx } from '../src/index.js';
 
 type R = { code?: number; stdout?: string; stderr?: string };
 function ctx(rules: [RegExp, R][]) {
@@ -21,6 +21,13 @@ test('base: the remote default wins, then common names, then asking the remote (
   assert.deepEqual(await resolveBase(ctx([[/refs\/remotes\/origin\/master/, {}]]).c), { name: 'master', how: 'common-name' });
   assert.deepEqual(await resolveBase(ctx([[/remote show/, { stdout: '  HEAD branch: release\n' }]]).c), { name: 'release', how: 'asked-remote' });
   assert.equal(await resolveBase(ctx([]).c), undefined);
+});
+test('trackedFiles lists the remote base without fetching, and a clone it cannot read is unavailable, not empty', async () => {
+  const t = ctx([[/symbolic-ref/, { stdout: 'origin/main' }], [/^ls-tree .* origin\/main$/, { stdout: 'src/a.ts\0docs/two words.md\0' }]]);
+  assert.deepEqual(await trackedFiles(t.c.git, '/repo'), { kind: 'found', value: ['src/a.ts', 'docs/two words.md'] });
+  assert.ok(!t.calls.some((c) => /fetch/.test(c)));
+  assert.equal((await trackedFiles(ctx([[/symbolic-ref/, { stdout: 'origin/main' }]]).c.git, '/repo')).kind, 'unavailable');
+  assert.equal((await trackedFiles(ctx([]).c.git, '/repo')).kind, 'unavailable');
 });
 test('prepareBase fetches first and starts from the remote branch, not the checked-out one', async () => {
   const t = ctx([[/fetch/, {}], [/symbolic-ref/, { stdout: 'origin/main' }], [/rev-parse --verify --quiet refs\/remotes\/origin\/main/, {}]]);

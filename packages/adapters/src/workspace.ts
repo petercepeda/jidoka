@@ -1,4 +1,4 @@
-import { branchSyncAction, type BranchSyncAction } from '@jidoka/core';
+import { branchSyncAction, type BranchSyncAction, type Lookup } from '@jidoka/core';
 import type { Exec } from './exec.js';
 
 export interface GitCtx { git: Exec; repoDir: string; appendFile: (path: string, text: string) => Promise<void> }
@@ -16,6 +16,18 @@ export async function resolveBase(c: GitCtx): Promise<BaseBranch | undefined> {
   const shown = await run(c, ['remote', 'show', 'origin']);
   const m = /HEAD branch:\s*(\S+)/.exec(shown.stdout);
   return m && m[1] !== '(unknown)' ? { name: m[1]!, how: 'asked-remote' } : undefined;
+}
+
+/**
+ * Every file on the remote base branch as last fetched, whatever is checked out. Reads only the clone, so looking at
+ * a ticket never waits for the network.
+ */
+export async function trackedFiles(git: Exec, repoDir: string): Promise<Lookup<string[]>> {
+  const base = await resolveBase({ git, repoDir, appendFile: async () => {} });
+  if (!base) return { kind: 'unavailable', error: `Could not determine the base branch of ${repoDir}.` };
+  const r = await git(['ls-tree', '-r', '-z', '--name-only', `origin/${base.name}`], { cwd: repoDir });
+  if (r.code !== 0) return { kind: 'unavailable', error: r.stderr.trim().slice(0, 200) || 'git ls-tree failed' };
+  return { kind: 'found', value: r.stdout.split('\0').filter(Boolean) };
 }
 
 export interface Prepared { ok: true; startPoint: string; notes: string[] }
