@@ -80,6 +80,7 @@ function getCtx(): Ctx {
     forge,
     tickets,
     allowedModes: allowedModesFor(settings.maxPermission),
+    ...(settings.models ? { models: settings.models } : {}),
     streamPath: (id) => path.join(userData, 'runs', `${id}.jsonl`),
     // Replies to the threads the person chose are posted as soon as the run files them.
     onReplyDraft: (draftId) => autoSendReplies({ store: getStore(), forge, ...(settings.disclosure ? { disclosure: settings.disclosure } : {}) }, draftId),

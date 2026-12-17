@@ -3,8 +3,9 @@ import { CircleAlert, CircleCheck, FolderOpen, Plus, Trash2 } from 'lucide-react
 import { type JiraSettings, type Product, type Settings } from '@jidoka/core/settings';
 import { jiraSite } from '@jidoka/core/ticket-keys';
 import { DEFAULT_DISCLOSURE } from '@jidoka/core/prompts';
-import type { PermissionMode } from '@jidoka/core';
+import type { PermissionMode, RunKind } from '@jidoka/core';
 import { api } from '@/lib/api';
+import { KIND_LABEL } from '@/lib/attention';
 import { cn } from '@/lib/utils';
 import type { CheckoutCandidate, CleanupResult, JiraTokenState } from '../../shared/api';
 import { Button } from './ui/button';
@@ -15,18 +16,21 @@ const input = 'h-9 w-full rounded-lg border border-border bg-muted/50 px-3 text-
 /** `id` only ties a product to its repositories while either is being edited, so renaming one keeps the tie. */
 type Row = { id: number; repo: string; path: string; check?: { exists: boolean; isGitRepo: boolean } };
 type ProductRow = { name: string; project: string; components: string; repoIds: number[] };
-type Form = { rows: Row[]; products: ProductRow[]; workRoot: string; claudePath: string; ghPath: string; maxPermission: PermissionMode; disclosure: string; jiraUrl: string; jiraEmail: string; jiraProject: string; jiraEstimate: string; /** Only what was just typed. The saved token never comes back to the page. */ jiraToken: string };
+/** The kinds of run the app can start today. */
+const MODEL_KINDS: RunKind[] = ['implement', 'review', 'address_comments', 'resolve_conflicts'];
+type Form = { rows: Row[]; products: ProductRow[]; models: Partial<Record<RunKind, string>>; workRoot: string; claudePath: string; ghPath: string; maxPermission: PermissionMode; disclosure: string; jiraUrl: string; jiraEmail: string; jiraProject: string; jiraEstimate: string; /** Only what was just typed. The saved token never comes back to the page. */ jiraToken: string };
 
 const toForm = (s: Settings): Form => ({
   rows: Object.entries(s.repos).map(([repo, path], id) => ({ id, repo, path })),
   products: (s.products ?? []).map((p) => ({ name: p.name, project: p.project, components: (p.components ?? []).join(', '), repoIds: p.repos.map((r) => Object.keys(s.repos).indexOf(r)) })),
+  models: { ...s.models },
   workRoot: s.workRoot ?? '', claudePath: s.claudePath ?? '', ghPath: s.ghPath ?? '', maxPermission: s.maxPermission, disclosure: s.disclosure ?? '',
   jiraUrl: s.jira?.baseUrl ?? '', jiraEmail: s.jira?.email ?? '', jiraProject: s.jira?.projectKey ?? '', jiraEstimate: s.jira?.estimateField ?? '', jiraToken: '',
 });
 
 const reposOf = (p: ProductRow, f: Form) => f.rows.filter((r) => p.repoIds.includes(r.id)).map((r) => r.repo.trim()).filter(Boolean);
 
-const comparable = (f: Form) => JSON.stringify({ ...f, rows: f.rows.map(({ repo, path }) => ({ repo: repo.trim(), path: path.trim() })), products: f.products.map(({ repoIds: _, ...p }, i) => ({ ...p, repos: reposOf(f.products[i]!, f) })) });
+const comparable = (f: Form) => JSON.stringify({ ...f, models: MODEL_KINDS.map((k) => f.models[k]?.trim() ?? ''), rows: f.rows.map(({ repo, path }) => ({ repo: repo.trim(), path: path.trim() })), products: f.products.map(({ repoIds: _, ...p }, i) => ({ ...p, repos: reposOf(f.products[i]!, f) })) });
 
 function toJira(f: Form): JiraSettings | undefined {
   const url = f.jiraUrl.trim(), email = f.jiraEmail.trim(), projectKey = f.jiraProject.trim().toUpperCase(), estimateField = f.jiraEstimate.trim();
@@ -60,6 +64,8 @@ function toSettings(f: Form): { settings?: Settings; problems: string[] } {
   const jira = toJira(f);
   if (jira) s.jira = jira;
   if (products.length) s.products = products;
+  const models = Object.fromEntries(Object.entries(f.models).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v));
+  if (Object.keys(models).length) s.models = models;
   return { settings: s, problems };
 }
 
@@ -347,6 +353,19 @@ export function SettingsView() {
               <Button onClick={() => void browseRoot()}><FolderOpen className="size-4" /> Browse</Button>
             </div>
           </Field>
+          <fieldset className="flex flex-col gap-3">
+            <legend className="mb-1.5 text-sm font-medium">Models</legend>
+            <datalist id="model-names"><option value="opus" /><option value="sonnet" /><option value="haiku" /></datalist>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {MODEL_KINDS.map((k) => (
+                <label key={k} className="flex flex-col gap-1.5">
+                  <span className="text-xs text-muted-foreground">{KIND_LABEL[k]}</span>
+                  <input className={input} list="model-names" spellCheck={false} value={form.models[k] ?? ''} placeholder="Default" onChange={(e) => set({ models: { ...form.models, [k]: e.target.value } })} />
+                </label>
+              ))}
+            </div>
+            <p className="text-xs text-muted-foreground">A short name like sonnet, or a full model id. Empty uses the agent program's own default.</p>
+          </fieldset>
           <fieldset className="flex flex-col gap-2">
             <legend className="mb-1 text-sm font-medium">Permission level for unattended runs</legend>
             {LEVELS.map((l) => (
