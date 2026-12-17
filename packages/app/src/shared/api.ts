@@ -48,6 +48,9 @@ export interface Candidate {
 }
 export type AddResult = { ok: true; kind: 'issue' | 'review'; workItemId?: string; notes: string[] } | { ok: false; error: string };
 
+import type { CheckoutCandidate, CleanupResult } from '@jidoka/adapters';
+export type { CheckoutCandidate, CleanupResult };
+
 /** The only surface the page can reach. Everything crosses as plain data (design I3). */
 export interface JidokaApi {
   inbox(): Promise<InboxRow[]>;
@@ -71,9 +74,9 @@ export interface JidokaApi {
   retryPullRequest(workItemId: string): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
   /** Reviews the pull request a build opened, on the same work item. */
   reviewPullRequest(workItemId: string, prUrl: string): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
-  /** The pull request's unresolved comment threads, read live from GitHub. */
   /** The makeup of the pull request as it is on GitHub now, so it follows new commits. */
   prMakeup(workItemId: string): Promise<{ ok: true; makeup: Composition } | { ok: false; error: string }>;
+  /** The pull request's unresolved comment threads, read live from GitHub. */
   listThreads(workItemId: string): Promise<{ ok: true; threads: ThreadView[] } | { ok: false; error: string }>;
   /** Works through the chosen threads on the pull request's own branch, pushes the commits, and drafts a reply per thread. */
   addressThreads(workItemId: string, threadIds: string[]): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
@@ -91,8 +94,12 @@ export interface JidokaApi {
   testTool(tool: 'claude' | 'gh', bin: string): Promise<{ ok: boolean; detail: string }>;
   /** Opens a terminal window running the agent program's own sign-in. This app never sees the credential. */
   signIn(bin: string): Promise<{ ok: boolean; detail: string }>;
+  /** Lists run checkouts that are safe to remove (PR merged/closed or run finished >7 days ago). */
+  listCleanupCandidates(): Promise<{ ok: true; candidates: CheckoutCandidate[] } | { ok: false; error: string }>;
+  /** Removes the checkouts for the given run IDs. Reports how many were removed and any that were skipped. */
+  removeCheckouts(runIds: string[]): Promise<{ ok: true } & CleanupResult | { ok: false; error: string }>;
   /** Called whenever stored state changes in the background. Returns an unsubscribe function. */
   onChange(cb: () => void): () => void;
 }
 
-export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', signIn: 'jidoka:sign-in', changed: 'jidoka:changed' } as const;
+export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;

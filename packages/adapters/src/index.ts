@@ -7,3 +7,4 @@ export * from './workspace.js';
 export * from './workspace-git.js';
 export * from './spawn.js';
 export * from './tickets-github.js';
+export * from './checkout-cleaner.js';
