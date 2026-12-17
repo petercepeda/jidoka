@@ -1,7 +1,7 @@
 import type { PullRequestRef, Forge } from './forge.js';
 import type { Run, RunKind, TicketRef, WorkItem } from './model.js';
 import { newId } from './model.js';
-import { RunGuard, resolvePermissionMode, type AgentHandle, type AgentRunner, type PermissionMode } from './agent.js';
+import { RunGuard, resolvePermissionMode, type AgentHandle, type AgentRunner, type AgentStart, type PermissionMode } from './agent.js';
 import { buildPrompt } from './prompts/build.js';
 import { gradeRisk } from './risk/grade.js';
 import { resolveSensitiveList } from './risk/policy.js';
@@ -47,6 +47,8 @@ export interface RunServiceDeps {
   tickets?: TicketProvider;
   allowedModes: readonly PermissionMode[];
   wantedMode?: PermissionMode;
+  /** The model for each kind of run. A kind not listed uses the agent program's own default. */
+  models?: Partial<Record<RunKind, string>>;
   streamPath: (runId: string) => string;
   /** Called with a reply draft's id once it is filed, so replies can go into the person's pending review without another click. */
   onReplyDraft?: (draftId: string) => Promise<unknown>;
@@ -99,6 +101,12 @@ export class RunService {
 
   private now() { return (this.d.now ?? (() => new Date()))(); }
 
+  /** Every run starts here, so none can miss the model the person chose for its kind. */
+  private launch(s: Omit<AgentStart, 'model'>): AgentHandle {
+    const model = this.d.models?.[s.kind];
+    return this.d.runner.start({ ...s, ...(model ? { model } : {}) });
+  }
+
   /** True while any run is in flight, so a settings change can wait for the next idle moment. */
   busy(): boolean { return this.handles.size > 0; }
 
@@ -145,7 +153,7 @@ export class RunService {
       try { const t = await this.d.tickets.getTicket(existing.ticket.key); if (t) ticketText = { key: t.key, title: t.title, description: t.description }; } catch { /* review without it */ }
     }
     const prompt = buildPrompt({ kind: 'review', prUrl: prRef.url, risk, baseBranch: pr.value.baseBranch, files: files.value.map((f) => f.path), ...(ticketText ? { ticket: ticketText } : {}), ...(this.d.disclosure ? { disclosure: this.d.disclosure } : {}) });
-    const handle = this.d.runner.start({ runId, workItemId, kind: 'review', prompt, cwd: ws.cwd, permissionMode: mode.mode, streamPath: this.d.streamPath(runId) });
+    const handle = this.launch({ runId, workItemId, kind: 'review', prompt, cwd: ws.cwd, permissionMode: mode.mode, streamPath: this.d.streamPath(runId) });
     this.handles.set(runId, handle);
 
     const notes = [...ws.notes, ...(mode.note ? [mode.note] : [])];
@@ -229,7 +237,7 @@ export class RunService {
     this.d.onChange?.();
 
     const prompt = buildPrompt({ kind: 'address_comments', prUrl: prRef.url, threads: picked, baseBranch: pr.value.baseBranch, branch: head, ...(ticketText ? { ticket: ticketText } : {}) });
-    const handle = this.d.runner.start({ runId, workItemId, kind: 'address_comments', prompt, cwd: ws.cwd, permissionMode: mode.mode, streamPath: this.d.streamPath(runId) });
+    const handle = this.launch({ runId, workItemId, kind: 'address_comments', prompt, cwd: ws.cwd, permissionMode: mode.mode, streamPath: this.d.streamPath(runId) });
     this.handles.set(runId, handle);
 
     const notes = [...ws.notes, ...(mode.note ? [mode.note] : [])];
@@ -315,7 +323,7 @@ export class RunService {
       done = finish(undefined).then(() => { store.updateRun(runId, { status: 'complete', finishedAt: this.now().toISOString() }); });
     } else {
       const prompt = buildPrompt({ kind: 'resolve_conflicts', prUrl: prRef.url, branch: head, baseBranch: base, files: conflicts });
-      const handle = this.d.runner.start({ runId, workItemId, kind: 'resolve_conflicts', prompt, cwd: ws.cwd, permissionMode: mode.mode, streamPath: this.d.streamPath(runId) });
+      const handle = this.launch({ runId, workItemId, kind: 'resolve_conflicts', prompt, cwd: ws.cwd, permissionMode: mode.mode, streamPath: this.d.streamPath(runId) });
       this.handles.set(runId, handle);
       done = handle.done.then(async (r) => {
         const finishedAt = this.now().toISOString();
@@ -395,7 +403,7 @@ export class RunService {
     this.d.onChange?.();
 
     const prompt = buildPrompt({ kind: 'implement', ticket: { key, title: ticket.title, description: ticket.description }, mode: 'auto', planState: 'none', baseBranch: base, branch });
-    const handle = this.d.runner.start({ runId, workItemId, kind: 'implement', prompt, cwd: ws.cwd, permissionMode: mode.mode, streamPath: this.d.streamPath(runId) });
+    const handle = this.launch({ runId, workItemId, kind: 'implement', prompt, cwd: ws.cwd, permissionMode: mode.mode, streamPath: this.d.streamPath(runId) });
     this.handles.set(runId, handle);
 
     const notes = [...ws.notes, ...(mode.note ? [mode.note] : [])];

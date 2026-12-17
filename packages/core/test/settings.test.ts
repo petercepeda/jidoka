@@ -39,3 +39,14 @@ test('jira: a half-filled or malformed connection is named, not saved', () => {
   assert.match(v({ ...good, estimateField: 'Story Points' })[0]!, /customfield_/);
   assert.match(v({ ...good, projectKey: 'MY PROJECT' })[0]!, /key/);
 });
+test('models: one per kind of run; blanks mean the default, and an unknown kind is reported', () => {
+  const r = normalizeSettings({ models: { review: ' sonnet ', implement: '', deploy: 'opus' } });
+  assert.deepEqual(r.settings.models, { review: 'sonnet' });
+  assert.match(r.problems[0]!, /deploy/);
+  for (const none of [undefined, 'x', {}, { review: ' ' }]) assert.equal(normalizeSettings({ models: none }).settings.models, undefined);
+});
+test('models: a name that could be read as another argument is refused', () => {
+  const v = (review: string) => validateSettings({ ...DEFAULT_SETTINGS, models: { review } });
+  for (const ok of ['sonnet', 'opus[1m]', 'claude-example-1', 'vendor.claude-example-1:0']) assert.deepEqual(v(ok), []);
+  for (const bad of ['--dangerous', 'a b', 'a"b', 'a&b', '%PATH%']) assert.equal(v(bad).length, 1);
+});

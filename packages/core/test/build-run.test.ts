@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   FakeTicketProvider, RunService, SqliteStore, branchFor, classifyOutcome, closingResult, isIssueItem, parseIssueRef, parseStream,
-  type AgentResult, type AgentRunner, type AgentStart, type Forge, type PublishResult, type Ticket, type Workspace, type WorkspaceRequest,
+  type AgentResult, type AgentRunner, type AgentStart, type Forge, type PublishResult, type RunKind, type Ticket, type Workspace, type WorkspaceRequest,
 } from '../src/index.js';
 
 const issueUrl = 'https://github.com/acme/widgets/issues/7';
@@ -11,7 +11,7 @@ const jiraTicket: Ticket = { ...ticket, key: 'DEMO-12', url: 'https://example.at
 const done = JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'Added the export.\n```jidoka-pr\n' + JSON.stringify({ summary: 'Adds CSV export to reports.', changes: ['Adds an export button'], testing: ['Ran the tests: passed'], notes: [] }) + '\n```', total_cost_usd: 1.25, num_turns: 9 });
 const result = (): AgentResult => { const events = parseStream(done); return { outcome: classifyOutcome({ exitCode: 0, signalled: false, events }), exitCode: 0, signalled: false, events, finalMessage: closingResult(events)?.text, effectiveCwd: '/work/b' }; };
 
-function setup(o: { existingPr?: boolean; publish?: PublishResult; open?: Awaited<ReturnType<Forge['openPullRequest']>>; noTickets?: boolean; wsBranch?: string; hang?: boolean } = {}) {
+function setup(o: { existingPr?: boolean; publish?: PublishResult; open?: Awaited<ReturnType<Forge['openPullRequest']>>; noTickets?: boolean; wsBranch?: string; hang?: boolean; models?: Partial<Record<RunKind, string>> } = {}) {
   const store = SqliteStore.open(':memory:');
   const tickets = new FakeTicketProvider([ticket, jiraTicket]);
   const starts: AgentStart[] = [];
@@ -31,9 +31,23 @@ function setup(o: { existingPr?: boolean; publish?: PublishResult; open?: Awaite
     openPullRequest: async (repo: string, p: { head: string; base: string; title: string; body: string }) => { opened.push({ repo, ...p }); return o.open ?? { ok: true as const, ref: { repo, number: 12, url: `https://github.com/${repo}/pull/12` } }; },
   };
   let failOpen = o.open && !o.open.ok;
-  const svc = new RunService({ store, runner, workspace, forge, ...(o.noTickets ? {} : { tickets }), allowedModes: ['bypassPermissions'], streamPath: (id) => `/s/${id}.jsonl` });
+  const svc = new RunService({ store, runner, workspace, forge, ...(o.noTickets ? {} : { tickets }), ...(o.models ? { models: o.models } : {}), allowedModes: ['bypassPermissions'], streamPath: (id) => `/s/${id}.jsonl` });
   return { store, svc, starts, prepared, opened, tickets, release, fix: () => { failOpen = false; delete o.open; }, wasFailing: () => failOpen };
 }
+
+test('a run uses the model chosen for its kind, and names none when that kind has none', async () => {
+  const modelFor = async (models?: Partial<Record<RunKind, string>>) => {
+    const t = setup(models ? { models } : {});
+    const imp = await t.svc.importIssue(parseIssueRef(issueUrl)!);
+    const r = await t.svc.startBuild(imp.ok ? imp.workItemId : '');
+    assert.ok(r.ok);
+    await r.done;
+    return t.starts[0]!.model;
+  };
+  assert.equal(await modelFor({ implement: 'opus', review: 'sonnet' }), 'opus');
+  assert.equal(await modelFor({ review: 'sonnet' }), undefined);
+  assert.equal(await modelFor(), undefined);
+});
 
 test('issue references: only an issue URL counts, and the short form stays a pull request', () => {
   assert.deepEqual(parseIssueRef(issueUrl), { repo: 'acme/widgets', number: 7, url: issueUrl });

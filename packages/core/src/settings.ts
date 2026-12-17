@@ -1,4 +1,5 @@
 import type { PermissionMode } from './agent.js';
+import { RUN_KINDS, type RunKind } from './model.js';
 import { jiraSite } from './ticket-keys.js';
 
 /** How to reach the person's Jira. The API token is not here: it is kept encrypted, apart from the settings (I5). */
@@ -38,6 +39,8 @@ export interface Settings {
   disclosure?: string;
   jira?: JiraSettings;
   products?: Product[];
+  /** The model for each kind of run, as the agent program names it. A kind left out uses that program's own default. */
+  models?: Partial<Record<RunKind, string>>;
 }
 
 export const DEFAULT_SETTINGS: Settings = { repos: {}, maxPermission: 'bypassPermissions' };
@@ -95,9 +98,19 @@ export function normalizeSettings(raw: unknown): { settings: Settings; problems:
   if (url || email || estimateField || projectKey) settings.jira = { baseUrl: jiraSite(url) ?? url ?? '', email: email ?? '', ...(estimateField ? { estimateField } : {}), ...(projectKey ? { projectKey } : {}) };
   const products = normalizeProducts(o.products, repos, problems);
   if (products.length) settings.products = products;
+  const models: Partial<Record<RunKind, string>> = {};
+  for (const [k, v] of Object.entries(o.models && typeof o.models === 'object' ? o.models : {})) {
+    const m = str(v);
+    if (!m) continue;
+    if (RUN_KINDS.includes(k as RunKind)) models[k as RunKind] = m;
+    else problems.push(`Ignored the model for "${k}": there is no such kind of run.`);
+  }
+  if (Object.keys(models).length) settings.models = models;
   return { settings, problems };
 }
 
+/** A short name or a full id. It becomes an argument on a command line, so it can neither look like an option nor hold spaces or quotes. */
+const MODEL = /^[A-Za-z0-9][\w.:/@[\]-]*$/;
 const PROJECT_KEY = /^[A-Z][A-Z0-9_]*$/;
 
 /** What is missing or wrong in the Jira connection. Empty means it can be used. */
@@ -120,6 +133,7 @@ export function validateSettings(s: Settings): string[] {
   if (!PERMISSION_ORDER.includes(s.maxPermission)) out.push('Choose a permission level.');
   if (s.disclosure !== undefined && (/[\r\n]/.test(s.disclosure) || s.disclosure.length > 200)) out.push('The disclosure line must be one line of at most 200 characters.');
   if (s.jira) out.push(...jiraProblems(s.jira));
+  for (const m of Object.values(s.models ?? {})) if (!MODEL.test(m)) out.push(`"${m}" is not a model name. Use one like sonnet, or a full model id.`);
   const seen = new Set<string>();
   for (const p of s.products ?? []) {
     if (seen.has(p.name.toLowerCase())) out.push(`The product ${p.name} is listed twice.`);
