@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CircleAlert, CircleCheck, FolderOpen, Plus, Trash2 } from 'lucide-react';
-import { type JiraSettings, type Settings } from '@jidoka/core/settings';
+import { type JiraSettings, type Product, type Settings } from '@jidoka/core/settings';
 import { jiraSite } from '@jidoka/core/ticket-keys';
 import { DEFAULT_DISCLOSURE } from '@jidoka/core/prompts';
 import type { PermissionMode } from '@jidoka/core';
@@ -12,15 +12,21 @@ import { SignIn } from './sign-in';
 import { Card, CardBody, CardHeader, CardTitle } from './ui/card';
 
 const input = 'h-9 w-full rounded-lg border border-border bg-muted/50 px-3 text-sm focus-visible:outline-2 focus-visible:outline-primary';
-type Row = { repo: string; path: string; check?: { exists: boolean; isGitRepo: boolean } };
-type Form = { rows: Row[]; workRoot: string; claudePath: string; ghPath: string; maxPermission: PermissionMode; disclosure: string; jiraUrl: string; jiraEmail: string; jiraProject: string; jiraEstimate: string; /** Only what was just typed. The saved token never comes back to the page. */ jiraToken: string };
+/** `id` only ties a product to its repositories while either is being edited, so renaming one keeps the tie. */
+type Row = { id: number; repo: string; path: string; check?: { exists: boolean; isGitRepo: boolean } };
+type ProductRow = { name: string; project: string; components: string; repoIds: number[] };
+type Form = { rows: Row[]; products: ProductRow[]; workRoot: string; claudePath: string; ghPath: string; maxPermission: PermissionMode; disclosure: string; jiraUrl: string; jiraEmail: string; jiraProject: string; jiraEstimate: string; /** Only what was just typed. The saved token never comes back to the page. */ jiraToken: string };
 
 const toForm = (s: Settings): Form => ({
-  rows: Object.entries(s.repos).map(([repo, path]) => ({ repo, path })),
+  rows: Object.entries(s.repos).map(([repo, path], id) => ({ id, repo, path })),
+  products: (s.products ?? []).map((p) => ({ name: p.name, project: p.project, components: (p.components ?? []).join(', '), repoIds: p.repos.map((r) => Object.keys(s.repos).indexOf(r)) })),
   workRoot: s.workRoot ?? '', claudePath: s.claudePath ?? '', ghPath: s.ghPath ?? '', maxPermission: s.maxPermission, disclosure: s.disclosure ?? '',
   jiraUrl: s.jira?.baseUrl ?? '', jiraEmail: s.jira?.email ?? '', jiraProject: s.jira?.projectKey ?? '', jiraEstimate: s.jira?.estimateField ?? '', jiraToken: '',
 });
-const comparable = (f: Form) => JSON.stringify({ ...f, rows: f.rows.map(({ repo, path }) => ({ repo: repo.trim(), path: path.trim() })) });
+
+const reposOf = (p: ProductRow, f: Form) => f.rows.filter((r) => p.repoIds.includes(r.id)).map((r) => r.repo.trim()).filter(Boolean);
+
+const comparable = (f: Form) => JSON.stringify({ ...f, rows: f.rows.map(({ repo, path }) => ({ repo: repo.trim(), path: path.trim() })), products: f.products.map(({ repoIds: _, ...p }, i) => ({ ...p, repos: reposOf(f.products[i]!, f) })) });
 
 function toJira(f: Form): JiraSettings | undefined {
   const url = f.jiraUrl.trim(), email = f.jiraEmail.trim(), projectKey = f.jiraProject.trim().toUpperCase(), estimateField = f.jiraEstimate.trim();
@@ -38,6 +44,13 @@ function toSettings(f: Form): { settings?: Settings; problems: string[] } {
     if (repos[repo]) problems.push(`${repo} is listed twice.`);
     repos[repo] = path;
   }
+  const products: Product[] = [];
+  for (const p of f.products) {
+    const name = p.name.trim(), project = p.project.trim().toUpperCase(), components = p.components.split(',').map((c) => c.trim()).filter(Boolean), own = reposOf(p, f);
+    if (!name && !project && !components.length && !own.length) continue;
+    if (!name || !project) { problems.push('Each product needs both a name and a Jira project key.'); continue; }
+    products.push({ name, project, ...(components.length ? { components } : {}), repos: own });
+  }
   if (problems.length) return { problems };
   const s: Settings = { repos, maxPermission: f.maxPermission };
   if (f.workRoot.trim()) s.workRoot = f.workRoot.trim();
@@ -46,6 +59,7 @@ function toSettings(f: Form): { settings?: Settings; problems: string[] } {
   if (f.disclosure.trim()) s.disclosure = f.disclosure.trim();
   const jira = toJira(f);
   if (jira) s.jira = jira;
+  if (products.length) s.products = products;
   return { settings: s, problems };
 }
 
@@ -180,8 +194,9 @@ export function SettingsView() {
   const dirty = useMemo(() => !!form && !!saved && comparable(form) !== comparable(saved), [form, saved]);
   if (!form || !saved) return <div className="p-6 text-sm text-muted-foreground">Loading settings…</div>;
 
-  const set = (patch: Partial<Form>) => { setForm({ ...form, ...patch }); setNote(undefined); };
+  const set = (patch: Partial<Form>) => { setForm((f) => f && { ...f, ...patch }); setNote(undefined); };
   const setRow = (i: number, patch: Partial<Row>) => set({ rows: form.rows.map((r, j) => (j === i ? { ...r, ...patch } : r)) });
+  const setProduct = (i: number, patch: Partial<ProductRow>) => set({ products: form.products.map((p, j) => (j === i ? { ...p, ...patch } : p)) });
   const checkRow = async (i: number, path: string) => setRow(i, { path, check: path.trim() ? await api.checkPath(path.trim()) : undefined });
   const browse = async (i: number) => { const p = await api.pickFolder('Choose the local clone'); if (p) await checkRow(i, p); };
   const browseRoot = async () => { const p = await api.pickFolder('Choose where run checkouts are kept'); if (p) set({ workRoot: p }); };
@@ -241,7 +256,7 @@ export function SettingsView() {
           <p className="text-sm text-muted-foreground">Jidoka reads and reviews code in your own local clones. It never clones anything for you.</p>
           {form.rows.length === 0 && <p className="text-sm text-muted-foreground">No repositories yet.</p>}
           {form.rows.map((r, i) => (
-            <div key={i} className="flex flex-col gap-1.5">
+            <div key={r.id} className="flex flex-col gap-1.5">
               <div className="flex gap-2">
                 <input className={cn(input, 'max-w-56')} value={r.repo} placeholder="owner/name" aria-label="Repository" onChange={(e) => setRow(i, { repo: e.target.value })} />
                 <input className={input} value={r.path} placeholder="Folder of your local clone" aria-label="Folder" onChange={(e) => setRow(i, { path: e.target.value })} onBlur={(e) => void checkRow(i, e.target.value)} />
@@ -251,7 +266,7 @@ export function SettingsView() {
               {status(r)}
             </div>
           ))}
-          <div><Button size="sm" onClick={() => set({ rows: [...form.rows, { repo: '', path: '' }] })}><Plus className="size-4" /> Add repository</Button></div>
+          <div><Button size="sm" onClick={() => set({ rows: [...form.rows, { id: Math.max(-1, ...form.rows.map((r) => r.id)) + 1, repo: '', path: '' }] })}><Plus className="size-4" /> Add repository</Button></div>
         </CardBody>
       </Card>
 
@@ -289,6 +304,37 @@ export function SettingsView() {
             <Button onClick={() => void testJira()} disabled={tools.jira?.busy || !toJira(form)}>{tools.jira?.busy ? 'Testing…' : 'Test connection'}</Button>
             {tools.jira?.detail && <span role="status" className={cn('text-xs', tools.jira.ok ? 'text-ok' : 'text-bad')}>{tools.jira.ok ? '✓ ' : '✗ '}{tools.jira.detail}</span>}
           </div>
+        </CardBody>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle>Products</CardTitle></CardHeader>
+        <CardBody className="flex flex-col gap-3">
+          <p className="text-sm text-muted-foreground">Optional. A part of a Jira project and the repositories its tickets are built in. Each one can be listed when you add work, and its tickets only offer its own repositories.</p>
+          {form.products.length > 0 && !toJira(form) && <p className="text-sm text-warn">Products need the Jira connection above.</p>}
+          {form.products.map((p, i) => (
+            <div key={i} role="group" aria-label={p.name.trim() || 'New product'} className="flex flex-col gap-3 rounded-lg border border-border p-3">
+              <div className="flex gap-2">
+                <input className={input} value={p.name} placeholder="Product name" aria-label="Product name" onChange={(e) => setProduct(i, { name: e.target.value })} />
+                <input className={cn(input, 'max-w-40')} value={p.project} placeholder="Project key" aria-label="Jira project key" onChange={(e) => setProduct(i, { project: e.target.value })} />
+                <Button variant="ghost" onClick={() => set({ products: form.products.filter((_, j) => j !== i) })} aria-label="Remove product"><Trash2 className="size-4" /></Button>
+              </div>
+              <Field label="Components" hint="As Jira spells them, with commas between. Empty means the whole project.">
+                <input className={input} value={p.components} placeholder="Checkout, Basket" onChange={(e) => setProduct(i, { components: e.target.value })} />
+              </Field>
+              <fieldset className="flex flex-wrap gap-x-4 gap-y-2">
+                <legend className="mb-1.5 text-sm font-medium">Repositories</legend>
+                {form.rows.filter((r) => r.repo.trim()).map((r) => (
+                  <label key={r.id} className="flex cursor-pointer items-center gap-2 text-sm">
+                    <input type="checkbox" checked={p.repoIds.includes(r.id)} onChange={(e) => setProduct(i, { repoIds: e.target.checked ? [...p.repoIds, r.id] : p.repoIds.filter((x) => x !== r.id) })} />
+                    {r.repo.trim()}
+                  </label>
+                ))}
+                {!form.rows.some((r) => r.repo.trim()) && <p className="text-sm text-muted-foreground">Add a repository at the top of this page first.</p>}
+              </fieldset>
+            </div>
+          ))}
+          <div><Button size="sm" onClick={() => set({ products: [...form.products, { name: '', project: form.jiraProject.trim(), components: '', repoIds: [] }] })}><Plus className="size-4" /> Add product</Button></div>
         </CardBody>
       </Card>
 

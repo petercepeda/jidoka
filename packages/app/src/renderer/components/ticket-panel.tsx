@@ -24,9 +24,9 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
   const buildRunning = view.builds.some((b) => b.status === 'running');
   const active = view.active;
   const opened = view.builds.find((b) => b.prUrl);
-  // A Jira ticket does not name a repository. The last one used for its project is offered; with none, nothing is guessed.
+  // A Jira ticket does not name a repository. Its product narrows the choice, and the last one used there is offered; with none, nothing is guessed.
   const repos = view.buildRepos?.options;
-  const prefKey = `buildRepo.${projectOfKey(view.row.ticketKey ?? '') ?? ''}`;
+  const prefKey = `buildRepo.${t?.product?.name ?? projectOfKey(view.row.ticketKey ?? '') ?? ''}`;
   const [picked, setPicked] = useState<string>();
   const usual = picked ?? view.buildRepos?.last ?? getPref(prefKey);
   const repo = repos?.length === 1 ? repos[0] : usual && repos?.includes(usual) ? usual : undefined;
@@ -59,6 +59,7 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
                     ? <Badge tone={GRADE_TONE[a.readiness.grade]}>{a.readiness.label} · {Math.round(a.readiness.score)}</Badge>
                     : <Badge>Not enough to score</Badge>}
                   {a?.hygiene.score !== undefined && <span className="text-xs text-muted-foreground">Tidiness {Math.round(a.hygiene.score)}</span>}
+                  {t.product && <Badge>{t.product.name}</Badge>}
                   {t.labels.map((l) => <Badge key={l} className="font-mono">{l}</Badge>)}
                 </div>
                 {a && a.asks.length > 0 ? (

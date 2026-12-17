@@ -1,9 +1,10 @@
 import { app, BrowserWindow, dialog, ipcMain, safeStorage, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { activityLog, autoSendReplies, composition, readResolution, DEFAULT_SETTINGS, GRADE_LABELS, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, buildInbox, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, type JiraSettings, type Settings, type Store, TicketRouter } from '@jidoka/core';
-import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, httpFetch, readTail, spawnProcess } from '@jidoka/adapters';
+import { activityLog, autoSendReplies, composition, readResolution, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, buildInbox, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type AuditContext, type JiraSettings, type Settings, type Store, TicketRouter } from '@jidoka/core';
+import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, httpFetch, readTail, spawnProcess, trackedFiles } from '@jidoka/adapters';
 import { IPC, type AddResult, type Candidate, type AuditView, type BuildView, type CheckoutCandidate, type JiraTokenState, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
 
 // One process owns the store and background work (A6).
@@ -64,7 +65,7 @@ const isWin = process.platform === 'win32';
 /** Everything that depends on settings or the open store is built here, and rebuilt when either changes, but never under a live run. */
 function getCtx(): Ctx {
   if (ctx && (!dirty || ctx.service.busy())) return ctx;
-  const { settings } = loadSettings();
+  const settings = expandPaths(loadSettings().settings, os.homedir());
   const userData = app.getPath('userData');
   // gh is a real program on Windows, so it needs no shell; only a .cmd or .bat shim does.
   const gh = execCommand(settings.ghPath ?? 'gh', 30_000, { shell: isWin && /\.(cmd|bat)$/i.test(settings.ghPath ?? '') });
@@ -94,6 +95,17 @@ function getCtx(): Ctx {
 const RUBRIC = buildRubric().checks;
 const ticketCache = new Map<string, { at: number; view: TicketView }>();
 
+/** What the audit may know about the files a ticket names. Only a ticket in a product is checked, against that product's repositories (G9). */
+async function pathContext(text: string, repos: string[]): Promise<AuditContext> {
+  const paths = namedPaths(text);
+  if (!paths.length || !repos.length) return {};
+  const files = new Map(await Promise.all(Object.entries(getCtx().settings.repos).map(async ([repo, dir]) => {
+    const r = await trackedFiles(execCommand('git', 20_000), dir);
+    return [repo, r.kind === 'found' ? r.value : undefined] as const;
+  })));
+  return { resolvePaths: (p) => resolveNamedPaths(p, repos, files) };
+}
+
 /** Reads the ticket live (briefly cached) and scores it. A failed read says so; it never looks like an empty ticket. */
 async function ticketView(key: string, fresh = false): Promise<TicketView> {
   const hit = ticketCache.get(key);
@@ -103,13 +115,15 @@ async function ticketView(key: string, fresh = false): Promise<TicketView> {
     const t = await getCtx().tickets.getTicket(key);
     if (!t) view = { key, title: key, description: '', labels: [], error: 'This ticket was not found, or you no longer have access to it.' };
     else {
-      const a = auditTicket(t, RUBRIC);
+      const products = productsForTicket(getCtx().settings.products, t);
+      const repos = [...new Set(products.flatMap((p) => p.repos))];
+      const a = auditTicket(t, RUBRIC, await pathContext(`${t.title}\n${t.description}`, repos));
       const audit: AuditView = {
         readiness: { ...(a.readiness.score !== undefined ? { score: a.readiness.score } : {}), ...(a.readiness.grade ? { grade: a.readiness.grade, label: GRADE_LABELS.readiness[a.readiness.grade] } : {}) },
         hygiene: { ...(a.hygiene.score !== undefined ? { score: a.hygiene.score } : {}), ...(a.hygiene.grade ? { grade: a.hygiene.grade, label: GRADE_LABELS.hygiene[a.hygiene.grade] } : {}) },
         asks: a.results.filter((r) => r.dimension === 'readiness' && r.status === 'fail').map((r) => ({ title: r.title, asks: r.asks, ...(r.detail ? { detail: r.detail } : {}) })),
       };
-      view = { key, title: t.title, description: t.description, labels: t.labels, audit, ...(t.url ? { url: t.url } : {}) };
+      view = { key, title: t.title, description: t.description, labels: t.labels, audit, ...(t.url ? { url: t.url } : {}), ...(products.length ? { product: { name: products.map((p) => p.name).join(' + '), repos } } : {}) };
     }
   } catch (e) {
     view = { key, title: key, description: '', labels: [], error: `Could not read the ticket: ${(e as Error).message}` };
@@ -133,7 +147,7 @@ async function workItem(id: string): Promise<WorkItemView | undefined> {
   const live = st.runsForWorkItem(id).filter((r) => r.status === 'running').pop();
   const ticket = item?.ticket && isIssueItem(item) ? await ticketView(item.ticket.key) : undefined;
   const lastRepo = builds.length ? st.runsForWorkItem(id).filter((r) => r.kind === 'implement' && r.repo).pop()?.repo : undefined;
-  const buildRepos = item?.ticket?.provider === 'jira' ? { options: Object.keys(getCtx().settings.repos).sort(), ...(lastRepo ? { last: lastRepo } : {}) } : undefined;
+  const buildRepos = item?.ticket?.provider === 'jira' ? { options: (ticket?.product?.repos.length ? [...ticket.product.repos] : Object.keys(getCtx().settings.repos)).sort(), ...(lastRepo ? { last: lastRepo } : {}) } : undefined;
   const pr = getCtx().service.prRef(id);
   const lastAddress = st.runsForWorkItem(id).filter((r) => r.kind === 'address_comments').pop();
   const addressNote = lastAddress && lastAddress.status !== 'running' && lastAddress.status !== 'stopped'
@@ -222,11 +236,11 @@ app.whenReady().then(() => {
   ipcMain.handle(IPC.listCandidates, async (_e, repo: string, kind: Candidate['kind']) => {
     const c = getCtx();
     if (kind === 'ticket') {
-      const project = c.settings.jira?.projectKey;
-      if (!project || project !== repo) return { ok: false, error: 'Choose a Jira project in Settings first.' };
+      const source = ticketSources(c.settings).find((s) => s.id === repo);
+      if (!source) return { ok: false, error: 'Choose a product or Jira project in Settings first.' };
       try {
         // Epics hold work, they are not work themselves (G8). Left out here, because a query naming a type the site lacks fails.
-        const all = await c.tickets.searchBacklog({ project, limit: 100 });
+        const all = await c.tickets.searchBacklog({ project: source.project, ...(source.components ? { components: source.components } : {}), limit: 100 });
         const { kept } = skipContainers(all);
         return { ok: true, more: all.length >= 100, items: kept.map((t): Candidate => {
           const known = getStore().findWorkItemByTicket('jira', t.key)?.id;
@@ -318,8 +332,8 @@ app.whenReady().then(() => {
   });
   ipcMain.handle(IPC.getSettings, () => { const l = loadSettings(); return { ...l, jiraToken: jiraTokenState(l.settings) }; });
   ipcMain.handle(IPC.saveSettings, (_e, next: Settings, typedToken?: string) => {
-    const { settings } = normalizeSettings(next);
-    const problems = validateSettings(settings);
+    const { settings, problems: unusable } = normalizeSettings(next);
+    const problems = [...unusable, ...validateSettings(settings)]; // dropping an entry is for reading a file, not for saving one
     if (problems.length) return { ok: false, problems };
     const token = typeof typedToken === 'string' ? typedToken.trim() : '';
     if (settings.jira && token) {
@@ -343,9 +357,12 @@ app.whenReady().then(() => {
     const r = await (win ? dialog.showOpenDialog(win, { title, properties: ['openDirectory', 'createDirectory'] }) : dialog.showOpenDialog({ title, properties: ['openDirectory', 'createDirectory'] }));
     return r.canceled ? undefined : r.filePaths[0];
   });
-  ipcMain.handle(IPC.checkPath, (_e, p: string) => ({ exists: !!p && fs.existsSync(p), isGitRepo: !!p && fs.existsSync(path.join(p, '.git')) }));
+  ipcMain.handle(IPC.checkPath, (_e, typed: string) => {
+    const p = expandHome(String(typed), os.homedir());
+    return { exists: !!p && fs.existsSync(p), isGitRepo: !!p && fs.existsSync(path.join(p, '.git')) };
+  });
   ipcMain.handle(IPC.testTool, async (_e, tool: 'claude' | 'gh', bin: string) => {
-    const name = bin.trim() || (tool === 'claude' ? getCtx().settings.claudePath : getCtx().settings.ghPath) || tool;
+    const name = expandHome(bin.trim(), os.homedir()) || (tool === 'claude' ? getCtx().settings.claudePath : getCtx().settings.ghPath) || tool;
     const lines = (t: string) => t.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     if (tool === 'gh') {
       const r = await execCommand(name, 15_000, { shell: isWin })(['auth', 'status']);
@@ -359,7 +376,7 @@ app.whenReady().then(() => {
     const c = connectJira(j, typeof typedToken === 'string' && typedToken.trim() ? typedToken.trim() : undefined);
     return 'jira' in c ? c.jira.checkConnection(j?.projectKey) : { ok: false, detail: c.jiraMissing };
   });
-  ipcMain.handle(IPC.signIn, (_e, bin: string) => openSignInTerminal(String(bin ?? '').trim() || getCtx().settings.claudePath || 'claude'));
+  ipcMain.handle(IPC.signIn, (_e, bin: string) => openSignInTerminal(expandHome(String(bin ?? '').trim(), os.homedir()) || getCtx().settings.claudePath || 'claude'));
   ipcMain.handle(IPC.listCleanupCandidates, async () => {
     try {
       const { settings, forge } = getCtx();

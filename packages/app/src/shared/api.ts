@@ -15,7 +15,7 @@ export interface AuditView {
   /** What to add to make it ready, from the failed readiness checks. */
   asks: { title: string; asks: string; detail?: string }[];
 }
-export interface TicketView { key: string; title: string; description: string; url?: string; labels: string[]; audit?: AuditView; error?: string }
+export interface TicketView { key: string; title: string; description: string; url?: string; labels: string[]; audit?: AuditView; /** The configured product it belongs to, and that product's repositories. */ product?: { name: string; repos: string[] }; error?: string }
 export interface BuildView { runId: string; status: RunStatus; startedAt: string; branch?: string; prUrl?: string; /** What happened after the run, in words. */ note?: string }
 /** A run that is working now, of any kind, so a review in progress is not mistaken for the build. */
 export interface ActiveRun { runId: string; kind: RunKind; startedAt: string }
@@ -26,7 +26,7 @@ export interface WorkItemView {
   reviews: ReviewDraftView[];
   /** Present for work items that came from an issue or a Jira ticket. */
   ticket?: TicketView;
-  /** For a Jira ticket, which does not say where its code lives: the configured repositories, and the one it was last built in. */
+  /** For a Jira ticket, which does not say where its code lives: its product's repositories, or every configured one when it is in no product, and the one it was last built in. */
   buildRepos?: { options: string[]; last?: string };
   builds: BuildView[];
   /** Every run on this work item, newest first. Their logs are read one at a time, when opened. */

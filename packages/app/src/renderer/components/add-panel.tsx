@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CircleAlert, GitPullRequest, RefreshCw, Search, X } from 'lucide-react';
+import { ticketSources, type TicketSourceChoice } from '@jidoka/core/products';
 import { parseJiraKey, parseJiraUrl } from '@jidoka/core/ticket-keys';
 import { api } from '@/lib/api';
 import { getPref, setPref } from '@/lib/prefs';
@@ -13,7 +14,7 @@ const KINDS: { id: Kind; label: string }[] = [{ id: 'issue', label: 'Issues' }, 
 const NUMBER = /^#?(\d+)$/;
 const LINK = /^https:\/\/github\.com\/|^[\w.-]+\/[\w.-]+#\d+$/;
 
-/** Pick an issue or pull request from a configured repository, or a ticket from the Jira project, type its number, or paste a link. */
+/** Pick an issue or pull request from a configured repository, or a ticket from a product or the Jira project, type its number, or paste a link. */
 export function AddPanel({ onClose, onDone, onOpenItem, onOpenSettings }: {
   onClose: () => void;
   onDone: (r: Extract<AddResult, { ok: true }>) => void;
@@ -21,11 +22,13 @@ export function AddPanel({ onClose, onDone, onOpenItem, onOpenSettings }: {
   onOpenSettings: () => void;
 }) {
   const [repos, setRepos] = useState<string[]>();
-  /** The chosen repository, or the Jira project's key, which never has a slash in it. */
+  const [sources, setSources] = useState<TicketSourceChoice[]>([]);
+  /** The chosen repository, or the id of the chosen ticket source. */
   const [repo, setRepo] = useState<string>();
   const [jira, setJira] = useState<{ projectKey?: string }>();
   const [tab, setTab] = useState<Kind>((getPref('addKind') as Kind) === 'pr' ? 'pr' : 'issue');
-  const isProject = !!repo && !repo.includes('/');
+  const source = sources.find((s) => s.id === repo);
+  const isProject = !!source;
   const kind: Candidate['kind'] = isProject ? 'ticket' : tab;
   const [items, setItems] = useState<Candidate[]>();
   const [more, setMore] = useState(false);
@@ -39,8 +42,9 @@ export function AddPanel({ onClose, onDone, onOpenItem, onOpenSettings }: {
 
   useEffect(() => {
     void api.getSettings().then(({ settings }) => {
-      const list = [...Object.keys(settings.repos).sort(), ...(settings.jira?.projectKey ? [settings.jira.projectKey] : [])];
-      setRepos(list);
+      const tickets = ticketSources(settings);
+      const list = [...Object.keys(settings.repos).sort(), ...tickets.map((s) => s.id)];
+      setRepos(list); setSources(tickets);
       setJira(settings.jira);
       const last = getPref('addRepo');
       setRepo(last && list.includes(last) ? last : list[0]);
@@ -75,9 +79,9 @@ export function AddPanel({ onClose, onDone, onOpenItem, onOpenSettings }: {
   }, [items, q, n]);
   const exact = n !== undefined ? items?.find((i) => i.number === n) : undefined;
 
-  // "utf-8" looks like a ticket key too, so in small letters only the configured project's keys count.
+  // "utf-8" looks like a ticket key too, so in small letters only the configured projects' keys count.
   const typedKey = jira ? parseJiraKey(q) : undefined;
-  const isLink = LINK.test(q) || !!parseJiraUrl(q) || (!!typedKey && (typedKey === q || (!!jira?.projectKey && typedKey.startsWith(`${jira.projectKey}-`))));
+  const isLink = LINK.test(q) || !!parseJiraUrl(q) || (!!typedKey && (typedKey === q || sources.some((s) => typedKey.startsWith(`${s.project}-`))));
   const listed = items?.find((i) => i.key !== undefined && i.key === typedKey);
 
   const run = async (key: string, fn: () => Promise<AddResult>) => {
@@ -87,7 +91,7 @@ export function AddPanel({ onClose, onDone, onOpenItem, onOpenSettings }: {
       if (r.ok) onDone(r); else setActionError(r.error);
     } finally { setBusyKey(undefined); }
   };
-  const add = (k: Candidate['kind'], num: number) => (k === 'ticket' ? api.addLink(`${repo}-${num}`) : api.addItem(repo!, k, num));
+  const add = (k: Candidate['kind'], num: number) => (k === 'ticket' ? api.addLink(`${source!.project}-${num}`) : api.addItem(repo!, k, num));
   const pick = (c: Candidate) => (c.workItemId ? onOpenItem(c.workItemId) : void run(`${c.kind}${c.number}`, () => add(c.kind, c.number)));
   const submit = () => {
     if (!q) return;
@@ -116,8 +120,8 @@ export function AddPanel({ onClose, onDone, onOpenItem, onOpenSettings }: {
         ) : (
           <>
             <div className="flex flex-wrap items-center gap-2 px-4 pt-3">
-              {repos?.length !== 0 && <select aria-label="Repository or project" value={repo ?? ''} onChange={(e) => { setRepo(e.target.value); setPref('addRepo', e.target.value); }} className="h-9 max-w-64 rounded-lg border border-border bg-muted/50 px-2 text-sm focus-visible:outline-2 focus-visible:outline-primary">
-                {(repos ?? []).map((r) => <option key={r} value={r}>{r.includes('/') ? r : `${r} (Jira)`}</option>)}
+              {repos?.length !== 0 && <select aria-label="Repository, product or project" value={repo ?? ''} onChange={(e) => { setRepo(e.target.value); setPref('addRepo', e.target.value); }} className="h-9 max-w-64 rounded-lg border border-border bg-muted/50 px-2 text-sm focus-visible:outline-2 focus-visible:outline-primary">
+                {(repos ?? []).map((r) => <option key={r} value={r}>{sources.find((s) => s.id === r)?.label ?? r}</option>)}
               </select>}
               {!!repo && !isProject && <div className="flex rounded-lg border border-border p-0.5" role="tablist" aria-label="What to add">
                 {KINDS.map((k) => (
@@ -146,13 +150,13 @@ export function AddPanel({ onClose, onDone, onOpenItem, onOpenSettings }: {
           )}
           {n !== undefined && !exact && !loading && repo && (
             <button onClick={submit} className="mb-1 flex w-full items-center gap-2 rounded-lg border border-border px-3 py-2 text-left text-sm hover:bg-accent">
-              Add {noun} <span className="font-mono">{repo}{isProject ? '-' : '#'}{n}</span>
+              Add {noun} <span className="font-mono">{source ? `${source.project}-` : `${repo}#`}{n}</span>
               {busyKey === `n${n}` && <span className="ml-auto text-xs text-muted-foreground">Adding…</span>}
             </button>
           )}
           {loading && <p className="p-3 text-sm text-muted-foreground">Fetching open {noun}s…</p>}
           {error && <p role="alert" className="flex items-start gap-2 p-3 text-sm text-bad"><CircleAlert className="mt-0.5 size-4 shrink-0" /> {error}</p>}
-          {items && shown.length === 0 && !isLink && !(n !== undefined && !exact) && <p className="p-3 text-sm text-muted-foreground">{items.length === 0 ? `No open ${noun}s in ${repo}.` : more ? 'Nothing matches in the first 100 open tickets. Type the number of any other.' : 'Nothing matches. Press Enter to try the text as a number or link.'}</p>}
+          {items && shown.length === 0 && !isLink && !(n !== undefined && !exact) && <p className="p-3 text-sm text-muted-foreground">{items.length === 0 ? `No open ${noun}s in ${source?.label ?? repo}.` : more ? 'Nothing matches in the first 100 open tickets. Type the number of any other.' : 'Nothing matches. Press Enter to try the text as a number or link.'}</p>}
           <ul className="flex flex-col gap-1">
             {shown.map((c) => {
               const key = `${c.kind}${c.number}`;
