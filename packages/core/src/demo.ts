@@ -24,7 +24,7 @@ export function demoData(now = new Date()): { workItems: WorkItem[]; runs: Run[]
     run('r4', 3, 'implement', 'complete', 190, 2.05), run('r5', 3, 'fix_checks', 'complete', 140, 0.77), run('r6', 3, 'review', 'complete', 60, 0.44),
     run('r7', 4, 'implement', 'failed', 130, 0.9, { reason: 'turn_limit' }),
     run('r8', 5, 'spike', 'running', 3),
-    run('r9', 6, 'refine', 'complete', 35, 0.22, { findings: 'Proposed text …', findingsCapturedAt: at(34) }),
+    run('r9', 6, 'spike', 'complete', 35, 0.22, { findings: 'Findings …', findingsCapturedAt: at(34) }),
   ];
   const csv: ReviewDraftContent = {
     prRef: { repo: 'acme/widgets', number: 412, url: 'https://github.com/acme/widgets/pull/412' },

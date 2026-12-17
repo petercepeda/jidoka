@@ -30,10 +30,11 @@ test('spike follow-up carries prior findings verbatim and asks for a full revisi
   assert.ok(p.includes('FINDING-XYZ line 1\nline 2'));
   assert.match(p, /COMPLETE revised version/);
 });
-test('refine is headed "Proposed text" with provenance tags (F5)', () => {
+test('refine asks for proposed text, not findings, with a source on every line (F5)', () => {
   const p = buildPrompt({ kind: 'refine', ticket, ...base });
-  assert.match(p, /"Proposed text", not "Findings"/);
-  for (const tag of ['STATED', 'DERIVED', 'CONVENTION']) assert.ok(p.includes(tag));
+  assert.match(p, /proposed text, not findings/);
+  assert.match(p, /keep it and raise it as an open question/);
+  for (const tag of ['STATED', 'DERIVED', 'CONVENTION', 'DECIDED']) assert.ok(p.includes(tag));
   assert.match(p, /Never decide what is the team's to decide/);
 });
 test('decompose states its parse contract (F6)', () => {

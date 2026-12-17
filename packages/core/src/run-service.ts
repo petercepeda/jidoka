@@ -14,6 +14,7 @@ import { parseAgentPr, renderPrBody, type PrFacts, type PrTicket } from './pr-de
 import { failureExcerpt, parseFixes, serializeFixes } from './check-fixes.js';
 import { parsePlan, readPlan, serializePlan, type BuildPlan } from './plan.js';
 import { parseReplies, serializeReplies, type ReplyDraftContent } from './replies.js';
+import { parseRefinement, refinementView, refinementWithSources, serializeRefinement, type Decision } from './refinement.js';
 import { parseResolution, serializeResolution } from './resolution.js';
 
 export interface WorkspaceRequest {
@@ -518,6 +519,68 @@ export class RunService {
     return { ok: true, runId, workItemId, notes, done };
   }
 
+  /**
+   * Reads the code and proposes clearer text for the ticket (F5). Changes nothing, here or in the tracker. With a
+   * proposal already there, the new one starts from it and from what the person decided, and replaces it once it is filed.
+   */
+  async startRefine(workItemId: string, opts: { repo?: string; /** What the readiness checks found missing. */ gaps?: string[]; decisions?: Decision[]; note?: string } = {}): Promise<StartResult> {
+    const { store, tickets } = this.d;
+    const item = store.getWorkItem(workItemId);
+    if (!item?.ticket || !isIssueItem(item)) return { ok: false, error: 'This work item has no issue or ticket to refine.' };
+    if (!tickets) return { ok: false, error: 'No ticket source is connected.' };
+    const key = item.ticket.key;
+    const repo = buildTarget(item.ticket)?.repo ?? opts.repo;
+    if (!repo) return { ok: false, error: `Choose the repository ${key} is about.` };
+    if (store.runsForWorkItem(workItemId).some((r) => r.status === 'running')) return { ok: false, error: 'Another run is working on this item. Wait for it to finish.' };
+    if (!this.guard.tryAcquire(workItemId, 'refine')) return { ok: false, error: 'This ticket is already being refined.' };
+    const fail = (error: string): StartResult => { this.guard.release(workItemId, 'refine'); return { ok: false, error }; };
+
+    const mode = resolvePermissionMode(this.d.wantedMode ?? 'bypassPermissions', this.d.allowedModes);
+    if ('refused' in mode) return fail(mode.refused);
+    let ticket;
+    try { ticket = await tickets.getTicket(key); } catch (e) { return fail(`Could not read ${key}: ${(e as Error).message}`); }
+    if (!ticket) return fail(`${key} was not found, or you do not have access to it.`);
+
+    const runId = newId('run', this.now());
+    const ws = await this.d.workspace.prepare({ runId, kind: 'refine', repo });
+    if (!ws.ok) return fail(ws.error);
+    store.insertRun({ id: runId, workItemId, kind: 'refine', status: 'running', startedAt: this.now().toISOString(), repo, checkoutPath: ws.cwd, brief: `Refine ${key}` });
+    this.d.onChange?.();
+
+    const prior = refinementView(store.draftsForWorkItem(workItemId))?.content;
+    // A question decided again takes the new answer.
+    const decided = new Map([...(prior?.decisions ?? []), ...(opts.decisions ?? [])].map((x) => [x.question, x.choice]));
+    const decisions = [...decided].map(([question, choice]) => ({ question, choice }));
+    const note = opts.note?.trim();
+    const prompt = buildPrompt({
+      kind: 'refine', ticket: { key, title: ticket.title, description: ticket.description }, baseBranch: ws.baseBranch ?? 'main', decisions,
+      ...(opts.gaps?.length ? { gaps: opts.gaps } : {}), ...(prior ? { priorProposal: refinementWithSources(prior) } : {}), ...(note ? { note } : {}),
+    });
+    const handle = this.launch({ runId, workItemId, kind: 'refine', prompt, cwd: ws.cwd, permissionMode: mode.mode, streamPath: this.d.streamPath(runId) });
+    this.handles.set(runId, handle);
+
+    const notes = [...ws.notes, ...(mode.note ? [mode.note] : [])];
+    const done = handle.done.then((r) => {
+      const finishedAt = this.now().toISOString();
+      if (r.startError) { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt, findings: r.startError, findingsCapturedAt: finishedAt }); return; }
+      store.updateRun(runId, outcomePatch({ ...(r.exitCode !== undefined ? { exitCode: r.exitCode } : {}), signalled: r.signalled, events: r.events }, finishedAt));
+      if (store.getRun(runId)?.status === 'complete') this.fileRefinement(workItemId, runId, r.finalMessage, finishedAt, decisions);
+    }).catch((e: unknown) => {
+      try { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt: this.now().toISOString(), findings: `Bookkeeping failed: ${(e as Error).message}` }); } catch { /* store gone */ }
+    }).finally(() => this.ended(runId, workItemId, 'refine'));
+
+    return { ok: true, runId, workItemId, notes, done };
+  }
+
+  /** Files the proposal a refinement ended with. It replaces the earlier one; a run that proposed nothing replaces nothing. */
+  private fileRefinement(workItemId: string, runId: string, message: string | undefined, at: string, decisions: Decision[]): void {
+    const { store } = this.d;
+    const content = parseRefinement(message, decisions);
+    if (!content) return;
+    for (const d of store.draftsForWorkItem(workItemId)) if (d.kind === 'ticket_text' && d.status !== 'discarded') store.setDraftStatus(d.id, 'discarded');
+    store.insertDraft({ id: newId('dr', this.now()), workItemId, runId, kind: 'ticket_text', body: serializeRefinement(content), status: 'draft', createdAt: at });
+  }
+
   /** The newest plan a build of this work item stopped with, and the run that wrote it. */
   planOf(workItemId: string): { run: Run; plan: BuildPlan } | undefined {
     for (const run of [...this.d.store.runsForWorkItem(workItemId)].reverse()) {
@@ -610,6 +673,7 @@ export class RunService {
       const patch = closingResult(events) ? outcomePatch({ events }, finishedAt) : {};
       // No closing event and no live process: it died with the app.
       this.d.store.updateRun(run.id, Object.keys(patch).length ? patch : { status: 'failed', reason: 'crashed', finishedAt });
+      if (run.kind === 'refine' && patch.status === 'complete') this.fileRefinement(run.workItemId, run.id, closingResult(events)?.text, finishedAt, refinementView(this.d.store.draftsForWorkItem(run.workItemId))?.content.decisions ?? []);
       if (run.kind === 'implement' && patch.status === 'complete') this.stopForPlan(run.workItemId, run.id, closingResult(events)?.text, finishedAt);
       n++;
     }

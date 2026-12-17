@@ -39,12 +39,16 @@ export interface InboxInput { workItems: WorkItem[]; runs: Run[]; drafts: Draft[
 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
-function decide(item: WorkItem, runs: Run[], pending: number, pr: PrWatch | undefined): { attention: Attention; reason: string } {
+function decide(item: WorkItem, all: Run[], drafts: Draft[], pr: PrWatch | undefined): { attention: Attention; reason: string } {
+  const pending = drafts.length;
+  // Better text for a ticket is not work on it, so a refinement that finished leaves the ticket where it was.
+  const runs = all.filter((r) => r.kind !== 'refine' || r.status !== 'complete');
   const newest = runs[runs.length - 1];
   if (runs.some((r) => r.status === 'running')) return { attention: 'running', reason: 'A run is working now' };
   // Over, whatever is left lying about it.
   if (pr?.state === 'merged') return { attention: 'done', reason: 'Merged' };
   if (pr?.state === 'closed') return { attention: 'done', reason: 'The pull request was closed without merging' };
+  if (pending > 0 && drafts.every((d) => d.kind === 'ticket_text')) return { attention: 'needs_decision', reason: 'Proposed ticket text is ready to read' };
   if (pending > 0) return { attention: 'needs_decision', reason: `${plural(pending, 'draft')} waiting for you` };
   if (item.planState === 'awaiting_approval') return { attention: 'needs_decision', reason: 'Plan is waiting for your approval' };
   if (newest?.status === 'blocked' && readPlan(newest.findings)) {
@@ -55,7 +59,7 @@ function decide(item: WorkItem, runs: Run[], pending: number, pr: PrWatch | unde
   const needs = pr ? prNeeds(pr) : [];
   if (needs.length) return { attention: 'needs_decision', reason: needs.join(' · ') };
   if (newest?.status === 'stopped') return { attention: 'idle', reason: 'You stopped the last run' };
-  if (!newest) return { attention: 'idle', reason: 'No runs yet' };
+  if (!newest) return { attention: 'idle', reason: all.length ? 'Refined, not built yet' : 'No runs yet' };
   return { attention: 'done', reason: 'Nothing waiting' };
 }
 
@@ -63,9 +67,9 @@ function decide(item: WorkItem, runs: Run[], pending: number, pr: PrWatch | unde
 export function buildInbox(input: InboxInput): InboxRow[] {
   const rows = input.workItems.map((item): InboxRow => {
     const runs = input.runs.filter((r) => r.workItemId === item.id).sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id));
-    const pending = input.drafts.filter((d) => d.workItemId === item.id && d.status === 'draft').length;
+    const waiting = input.drafts.filter((d) => d.workItemId === item.id && d.status === 'draft');
     const pr = input.prs?.find((p) => p.workItemId === item.id);
-    const { attention, reason } = decide(item, runs, pending, pr);
+    const { attention, reason } = decide(item, runs, waiting, pr);
     const newest = runs[runs.length - 1];
     let usage: Omit<Usage, 'turns'> | undefined;
     for (const r of runs) {
@@ -82,7 +86,7 @@ export function buildInbox(input: InboxInput): InboxRow[] {
       ...(newest ? { newestRun: { id: newest.id, kind: newest.kind, status: newest.status, startedAt: newest.startedAt } } : {}),
       ...(usage ? { usage } : {}),
       series: runs.map((r) => ({ id: r.id, kind: r.kind, status: r.status, startedAt: r.startedAt, ...(r.usage?.costUsd !== undefined ? { costUsd: r.usage.costUsd } : {}), ...(r.usage?.tokensIn !== undefined ? { tokensIn: r.usage.tokensIn } : {}), ...(r.usage?.tokensOut !== undefined ? { tokensOut: r.usage.tokensOut } : {}) })),
-      pendingDrafts: pending,
+      pendingDrafts: waiting.length,
       ...(pr ? { prVersion: JSON.stringify(pr) } : {}),
       updatedAt: newest?.startedAt ?? item.createdAt,
     };

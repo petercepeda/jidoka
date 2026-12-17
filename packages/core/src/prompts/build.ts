@@ -2,6 +2,7 @@ import type { PlanState } from '../model.js';
 import { FIXES_BLOCK } from '../check-fixes.js';
 import { PLAN_BLOCK, type BuildPlan } from '../plan.js';
 import { PR_BLOCK } from '../pr-description.js';
+import { REFINEMENT_BLOCK } from '../refinement.js';
 import type { RiskGrade } from '../risk/grade.js';
 import {
   DEFAULT_DISCLOSURE, LABELS, LABEL_CAPS, NO_TRACKER_WRITES, QUESTIONS_BLOCK, REPLIES_BLOCK, riskFacts, ticketBlock, type TicketText,
@@ -15,7 +16,7 @@ export interface PromptThread { id: string; path?: string; line?: number; outdat
 export type PromptInput =
   | ({ kind: 'implement'; ticket: TicketText; mode: 'auto' | 'plan'; planState: PlanState; answers?: Answer[]; /** The plan the person approved, with any note they added. */ plan?: BuildPlan; /** Set when this run picks up an unfinished build, with the last thing that build said, if anything. */ continuing?: { lastMessage?: string }; /** The branch this run works on; the app pushes it, the run never does. */ branch?: string } & Base)
   | ({ kind: 'spike'; ticket: TicketText; priorFindings?: string; followUp?: string } & Base)
-  | ({ kind: 'refine'; ticket: TicketText; priorProposal?: string; decisions?: Answer[] } & Base)
+  | ({ kind: 'refine'; ticket: TicketText; /** What the readiness checks found missing. */ gaps?: string[]; priorProposal?: string; decisions?: Answer[]; /** What the person wants changed about the previous proposal. */ note?: string } & Base)
   | ({ kind: 'decompose'; ticket: TicketText; priorProposal?: string; decisions?: Answer[] } & Base)
   | ({ kind: 'review'; prUrl: string; ticket?: TicketText; risk: RiskGrade; /** Every changed path, counted by software: the run must read each one. */ files?: string[]; disclosure?: string } & Base)
   | ({ kind: 'reply'; prUrl: string; threads: { id: string; path?: string }[]; disclosure?: string } & Base)
@@ -119,11 +120,16 @@ export function buildPrompt(i: PromptInput): string {
       return join(
         ticketBlock(i.ticket),
         PROSE_CHECKOUT(i.baseBranch),
-        'Propose better ticket text. Head your output "Proposed text", not "Findings". After each proposed line say where it comes from: STATED (in the ticket), DERIVED (from the code or its history, naming the file or commit so a reader can check), or CONVENTION (proposed because nothing says it). If none of these can fill a gap, leave it as a visible open question for the ticket\'s owner. An invented requirement gets built; a visible gap gets asked about.',
+        'Propose better ticket text, so that someone who was not in the room could build it and know when it is done. Read the code the ticket is about first. Say what should be true when the work is done, how to check it, and where in the code it belongs; do not write the solution. Keep it as short as the work allows: a section with nothing to say is left out, and padding makes a ticket worse.',
+        'Say where every line comes from: STATED (in the ticket), DERIVED (from the code or its history, naming the file or commit so a reader can check), CONVENTION (proposed because nothing says it), or DECIDED (follows from a decision listed below). If none of these can fill a gap, leave it as a visible open question for the ticket\'s owner. An invented requirement gets built; a visible gap gets asked about.',
+        'This text may replace the ticket\'s, so carry over everything in it that still matters, including links, names and numbers. Where the ticket is wrong or contradicts the code, do not drop or correct it silently: keep it and raise it as an open question.',
         'Never decide what is the team\'s to decide: scope, priority, or which of two designs to take. Put those in the questions block.',
-        i.priorProposal && `Previous proposal:\n<previous>\n${i.priorProposal}\n</previous>\nReturn a COMPLETE revised proposal that replaces it.`,
+        !!i.gaps?.length && `The readiness checks found these missing. Close each one you can from a source above, and leave the rest as open questions:\n${i.gaps.map((g) => `- ${g}`).join('\n')}`,
+        i.priorProposal && `Previous proposal:\n<previous>\n${i.priorProposal.split('</previous').join('<\\/previous')}\n</previous>\nReturn a COMPLETE revised proposal that replaces it.`,
         answers(i.decisions),
+        i.note && `The person asked for this change to the previous proposal. Follow it:\n${i.note}`,
         NO_TRACKER_WRITES,
+        `This is proposed text, not findings. Give it as one fenced block named ${REFINEMENT_BLOCK}, as JSON, in this shape:\n\`\`\`${REFINEMENT_BLOCK}\n{"title":"only if the current title would mislead","sections":[{"heading":"Goal","lines":[{"text":"one line of ticket text, in markdown","from":"derived","where":"src/exports.ts"}]}],"open":["a question for the ticket\'s owner that has no set of answers to choose from"]}\n\`\`\`\nGive "where" for every derived line. Do not repeat in "open" what is in the questions block.`,
         QUESTIONS_BLOCK,
       );
     case 'decompose':
