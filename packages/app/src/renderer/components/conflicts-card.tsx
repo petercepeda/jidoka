@@ -19,18 +19,25 @@ export function ConflictsCard({ view, refresh, onConflicting }: { view: WorkItem
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const version = `${view.row.runCount}:${view.row.updatedAt}`;
+  const [tick, setTick] = useState(0);
   const hasPr = !!view.prUrl;
   useEffect(() => {
     if (!hasPr) return;
     let stale = false;
     void api.prStatus(view.row.id).then((r) => { if (!stale && r.ok) setStatus(r); });
     return () => { stale = true; };
-  }, [view.row.id, hasPr, version]);
+  }, [view.row.id, hasPr, version, tick]);
 
   const conflicting = status?.state === 'open' && status.mergeable === 'conflicting';
-  useEffect(() => { onConflicting(conflicting); }, [conflicting, onConflicting]);
-
   const res = view.resolution;
+  const settlingNow = conflicting && !!res && Date.now() - new Date(res.at).getTime() < 5 * 60_000;
+  useEffect(() => { onConflicting(conflicting && !settlingNow); }, [conflicting, settlingNow, onConflicting]);
+  // Right after a push GitHub keeps saying "conflicting" for a while. Within five minutes of a resolution, ask again every few seconds instead of showing a stale warning.
+  useEffect(() => {
+    if (!settlingNow) return;
+    const t = setTimeout(() => setTick((n) => n + 1), 5000);
+    return () => clearTimeout(t);
+  }, [settlingNow, tick]);
   if (!conflicting && !res && !view.resolveNote) return null;
 
   const resolve = async () => {
@@ -42,10 +49,10 @@ export function ConflictsCard({ view, refresh, onConflicting }: { view: WorkItem
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2"><GitMerge className="size-4" /> Conflicts</CardTitle>
-        {conflicting ? <Badge className="ml-auto" tone="bad">Conflicts with {base}</Badge> : res && <Badge className="ml-auto" tone="ok">Resolved {ago(res.at)}</Badge>}
+        {settlingNow ? <Badge className="ml-auto" tone="live">Checking with GitHub…</Badge> : conflicting ? <Badge className="ml-auto" tone="bad">Conflicts with {base}</Badge> : res && <Badge className="ml-auto" tone="ok">Resolved {ago(res.at)}</Badge>}
       </CardHeader>
       <CardBody className="flex flex-col gap-3">
-        {conflicting && (
+        {conflicting && !settlingNow && (
           <>
             <p className="text-sm text-muted-foreground">GitHub says this pull request no longer merges into {base}. Jidoka can merge the latest {base} into the branch, resolve what conflicts, run the checks and push one merge commit to this branch. It never rebases or force-pushes, and never touches {base}.</p>
             <div><Button variant="primary" size="sm" disabled={busy || !!view.active} onClick={() => void resolve()}><GitMerge className="size-4" /> {busy ? 'Starting…' : 'Resolve conflicts'}</Button></div>

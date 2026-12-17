@@ -100,12 +100,12 @@ test('a build refuses to start when the latest cannot be fetched, and creates no
 const wt = path.join('/work', 'r1');
 const mergeReq = { runId: 'r1', kind: 'resolve_conflicts' as const, repo: 'acme/widgets', continueBranch: 'feat', mergeBase: 'main' };
 test('resolving conflicts starts at the branch tip, fetches the latest base, merges it, and reports the conflicted files', async () => {
-  const t = ws([[/fetch/, {}], [/worktree add --detach/, {}], [/^merge --no-edit origin\/main/, { code: 1, stdout: 'CONFLICT (content)' }], [/diff --name-only --diff-filter=U/, { stdout: 'src/a.ts\nREADME.md\n' }]]);
+  const t = ws([[/fetch/, {}], [/worktree add --detach/, {}], [/^merge --no-edit -m Merge main into feat origin\/main/, { code: 1, stdout: 'CONFLICT (content)' }], [/diff --name-only --diff-filter=U/, { stdout: 'src/a.ts\nREADME.md\n' }]]);
   const r = await t.w.prepare(mergeReq);
   assert.ok(r.ok && r.merge?.state === 'conflicts');
   assert.deepEqual(r.ok && r.merge?.state === 'conflicts' && r.merge.conflicts, ['src/a.ts', 'README.md']);
   assert.ok(t.calls.includes('fetch origin +refs/heads/main:refs/remotes/origin/main'));
-  assert.ok(t.calls.indexOf('fetch origin +refs/heads/main:refs/remotes/origin/main') < t.calls.indexOf('merge --no-edit origin/main'), 'the base is fetched before it is merged');
+  assert.ok(t.calls.indexOf('fetch origin +refs/heads/main:refs/remotes/origin/main') < t.calls.indexOf('merge --no-edit -m Merge main into feat origin/main'), 'the base is fetched before it is merged');
   assert.ok(!t.calls.some((c) => /rebase|reset|--force|push/.test(c)));
 });
 test('a merge git does by itself, and one with nothing to merge, are told apart', async () => {

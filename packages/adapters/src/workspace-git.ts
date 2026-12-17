@@ -41,7 +41,7 @@ export class GitWorkspace implements Workspace {
       const w = await addDetachedWorktree(c, target, `origin/${b}`);
       if (!w.ok) return { ok: false, error: w.error };
       if (!req.mergeBase) return { ok: true, cwd: target, notes, branch: b };
-      const m = await this.mergeBase(repoDir, target, req.mergeBase);
+      const m = await this.mergeBase(repoDir, target, req.mergeBase, b);
       return m.ok ? { ok: true, cwd: target, notes, branch: b, merge: m.merge } : { ok: false, error: m.error };
     }
     // New work starts from the latest remote base or not at all; reading runs may fall back to the last fetch.
@@ -62,10 +62,10 @@ export class GitWorkspace implements Workspace {
   }
 
   /** Merges the latest remote base into the checkout. Starting from an old base would only move the conflict, so a failed fetch stops it. */
-  private async mergeBase(repoDir: string, cwd: string, base: string): Promise<{ ok: true; merge: MergeState } | { ok: false; error: string }> {
+  private async mergeBase(repoDir: string, cwd: string, base: string, branch: string): Promise<{ ok: true; merge: MergeState } | { ok: false; error: string }> {
     const f = await this.cfg.git(['fetch', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`], { cwd: repoDir });
     if (f.code !== 0) return { ok: false, error: `Could not fetch the latest ${base} from GitHub, so nothing was started: ${f.stderr.trim().slice(0, 200) || 'git failed'}` };
-    const r = await this.cfg.git(['merge', '--no-edit', `origin/${base}`], { cwd });
+    const r = await this.cfg.git(['merge', '--no-edit', '-m', `Merge ${base} into ${branch}`, `origin/${base}`], { cwd });
     if (r.code === 0) return { ok: true, merge: { state: /already up to date/i.test(r.stdout) ? 'up_to_date' : 'clean' } };
     const u = await this.cfg.git(['diff', '--name-only', '--diff-filter=U'], { cwd });
     const conflicts = u.code === 0 ? u.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) : [];

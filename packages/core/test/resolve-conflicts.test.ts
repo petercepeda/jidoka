@@ -81,6 +81,7 @@ test('the prompt forbids pushing, rebasing and discarding work, and asks for an 
   assert.match(p, /Do not push, rebase, reset, force/);
   assert.match(p, /git merge --abort/);
   assert.match(p, /Never delete a test/);
+  assert.match(p, /never write HEAD/);
   assert.match(p, /jidoka-resolution/);
 });
 test('the account is matched to the files git named: unknown hows are not trusted, extras are ignored, a missing block is said so', () => {
