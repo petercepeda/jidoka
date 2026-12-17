@@ -1,23 +1,24 @@
 import { useState } from 'react';
-import { GitPullRequest, Hammer, Play, Square } from 'lucide-react';
+import { GitPullRequest, Hammer, PenLine, Play, Square } from 'lucide-react';
 import { projectOfKey } from '@jidoka/core/ticket-keys';
 import { api } from '@/lib/api';
 import { GRADE_TONE } from '@/lib/attention';
 import { getPref, setPref } from '@/lib/prefs';
 import { ago } from '@/lib/utils';
-import type { WorkItemView } from '../../shared/api';
+import type { RefineChanges, WorkItemView } from '../../shared/api';
 import { Asks } from './asks';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Link } from './ui/link';
 import { PlanApproval, PlanText } from './plan-card';
+import { RefineCard } from './refine-card';
 import { SignIn } from './sign-in';
 import { Activity } from './active-run';
 import { Card, CardBody, CardHeader, CardTitle } from './ui/card';
 
 export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: () => void }) {
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ ok: boolean; text: string }>();
+  const [msg, setMsg] = useState<{ ok: boolean; text: string; /** The card it belongs to, when not the Build card. */ about?: 'refine' }>();
   /** The build whose "not signed in" failure has since been fixed, so the card stops saying so. */
   const [signedInFor, setSignedInFor] = useState<string>();
   const t = view.ticket;
@@ -33,11 +34,20 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
   const repo = repos?.length === 1 ? repos[0] : usual && repos?.includes(usual) ? usual : undefined;
   const build = () => { if (repo) setPref(prefKey, repo); void act(() => api.startBuild(view.row.id, repo)); };
 
-  const act = async (fn: () => Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>) => {
+  const refine = (changes?: RefineChanges) => { if (repo) setPref(prefKey, repo); void act(() => api.startRefine(view.row.id, repo, changes), 'refine'); };
+  const picker = repos && repos.length > 1 && (
+    <select aria-label="Repository this ticket is about" value={repo ?? ''} onChange={(e) => setPicked(e.target.value)} className="h-8 max-w-64 rounded-lg border border-border bg-muted/50 px-2 text-sm focus-visible:outline-2 focus-visible:outline-primary">
+      <option value="" disabled>Choose a repository</option>
+      {repos.map((r) => <option key={r} value={r}>{r}</option>)}
+    </select>
+  );
+
+  const act = async (fn: () => Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>, about?: 'refine') => {
     setBusy(true); setMsg(undefined);
     try {
       const r = await fn();
-      setMsg(r.ok ? (r.notes.length ? { ok: true, text: r.notes.join(' ') } : undefined) : { ok: false, text: r.error });
+      const text = r.ok ? r.notes.join(' ') : r.error;
+      setMsg(text ? { ok: r.ok, text, ...(about ? { about } : {}) } : undefined);
       refresh();
     } finally { setBusy(false); }
   };
@@ -68,11 +78,22 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
                   <summary className="cursor-pointer text-muted-foreground">Description</summary>
                   <p className="mt-2 whitespace-pre-wrap text-muted-foreground">{t.description.trim() || '(no description)'}</p>
                 </details>
+                {view.refineNote && <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">{view.refineNote}</p>}
+                {!view.refinement && !opened && repos?.length !== 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!repo && picker}
+                    <Button size="sm" disabled={busy || !!active || (!!repos && !repo)} onClick={() => refine()}><PenLine className="size-4" /> Refine this ticket</Button>
+                    <span className="text-xs text-muted-foreground">Reads the code and proposes clearer text for you to read.</span>
+                  </div>
+                )}
+                {msg?.about === 'refine' && <p role={msg.ok ? 'status' : 'alert'} className={msg.ok ? 'text-xs text-muted-foreground' : 'text-sm text-bad'}>{msg.text}</p>}
               </>
             )}
           </CardBody>
         </Card>
       )}
+
+      {!opened && <RefineCard key={view.refinement?.id} view={view} busy={busy || !!active} onRefine={refine} refresh={refresh} />}
 
       {(t || view.builds.length > 0) && (
         <Card>
@@ -116,14 +137,9 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
                   <>
                     {repos?.length === 0 && <p className="text-sm text-muted-foreground">Add the repository this ticket is about in Settings, then build it here.</p>}
                     <div className="flex flex-wrap items-center gap-2">
-                      {view.canContinue && <Button variant="primary" size="sm" disabled={busy} onClick={() => void act(() => api.continueBuild(view.row.id))}><Play className="size-4" /> Continue</Button>}
-                      {repos && repos.length > 1 && (
-                        <select aria-label="Repository to build in" value={repo ?? ''} onChange={(e) => setPicked(e.target.value)} className="h-8 max-w-64 rounded-lg border border-border bg-muted/50 px-2 text-sm focus-visible:outline-2 focus-visible:outline-primary">
-                          <option value="" disabled>Choose a repository</option>
-                          {repos.map((r) => <option key={r} value={r}>{r}</option>)}
-                        </select>
-                      )}
-                      <Button {...(view.canContinue ? {} : { variant: 'primary' as const })} size="sm" disabled={busy || (!!repos && !repo)} onClick={build}><Hammer className="size-4" /> {view.canContinue ? 'Start over' : view.plan ? 'Build the approved plan' : latest && latest.status !== 'blocked' ? 'Build again' : 'Build this ticket'}</Button>
+                      {view.canContinue && <Button variant="primary" size="sm" disabled={busy || !!active} onClick={() => void act(() => api.continueBuild(view.row.id))}><Play className="size-4" /> Continue</Button>}
+                      {picker}
+                      <Button {...(view.canContinue ? {} : { variant: 'primary' as const })} size="sm" disabled={busy || !!active || (!!repos && !repo)} onClick={build}><Hammer className="size-4" /> {view.canContinue ? 'Start over' : view.plan ? 'Build the approved plan' : latest && latest.status !== 'blocked' ? 'Build again' : 'Build this ticket'}</Button>
                     </div>
                     <p className="text-xs text-muted-foreground">Works in its own checkout{repos?.length === 1 ? ` of ${repo}` : ''} on a new branch, then opens a draft pull request. If a wrong guess would be costly, it stops with a plan for you first. Nothing is merged or marked ready for you.</p>
                   </>
@@ -136,7 +152,7 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
                 <div className="mt-2"><PlanText plan={view.plan} /></div>
               </details>
             )}
-            {msg && <p role={msg.ok ? 'status' : 'alert'} className={msg.ok ? 'text-xs text-muted-foreground' : 'text-sm text-bad'}>{msg.text}</p>}
+            {msg && !msg.about && <p role={msg.ok ? 'status' : 'alert'} className={msg.ok ? 'text-xs text-muted-foreground' : 'text-sm text-bad'}>{msg.text}</p>}
           </CardBody>
         </Card>
       )}

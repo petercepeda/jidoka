@@ -8,6 +8,7 @@ import type { FixReport } from '@jidoka/core/check-fixes';
 import type { CheckSummary } from '@jidoka/core';
 import type { HistoryRow } from '@jidoka/core/history';
 import type { BuildPlan } from '@jidoka/core/plan';
+import type { Decision, RefinementView } from '@jidoka/core/refinement';
 
 import type { RunKind, RunStatus } from '@jidoka/core/model';
 
@@ -26,6 +27,8 @@ export interface ActiveRun { runId: string; kind: RunKind; startedAt: string }
 export interface ThreadView { id: string; path?: string; line?: number; outdated: boolean; /** Already answered in Jidoka: a reply is drafted, or posted. */ replied?: 'drafted' | 'posted'; comments: { author: string; body: string; createdAt: string }[] }
 /** The pull request's checks as GitHub has them now. */
 export type ChecksView = ({ ok: true } & CheckSummary) | { ok: false; error: string };
+/** What the person wants different in the next proposal. */
+export interface RefineChanges { decisions?: Decision[]; note?: string }
 export interface WorkItemView {
   row: InboxRow;
   reviews: ReviewDraftView[];
@@ -38,6 +41,10 @@ export interface WorkItemView {
   canContinue: boolean;
   /** The plan a build stopped with: waiting for the person, or already approved by them. */
   plan?: BuildPlan & { waiting: boolean };
+  /** The newest proposed text for the ticket, and how ready the checks would find the ticket with it. */
+  refinement?: RefinementView & { readiness?: AuditView['readiness'] };
+  /** How the last refinement ended, when it proposed nothing. */
+  refineNote?: string;
   /** Every run on this work item, newest first. Their logs are read one at a time, when opened. */
   history: HistoryRow[];
   active?: ActiveRun;
@@ -109,6 +116,10 @@ export interface JidokaApi {
   /** Approves the plan a build stopped with and builds it. `note` is anything the person wants done differently. */
   approvePlan(workItemId: string, note?: string): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
   dismissPlan(workItemId: string): Promise<void>;
+  /** Reads the code and proposes clearer text for the ticket. Changes nothing in the tracker. */
+  startRefine(workItemId: string, repo?: string, changes?: RefineChanges): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
+  /** Puts the proposed text on the clipboard, after which it no longer waits for the person. */
+  copyRefinement(draftId: string): Promise<void>;
   /** Implements the work item's ticket on its own branch and opens a draft pull request, or stops with a plan when it needs approval first. `repo` is for a Jira ticket, which does not name one. */
   startBuild(workItemId: string, repo?: string): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
   /** For a build that finished and pushed but whose pull request did not open: tries opening it again, without rebuilding. */
@@ -158,4 +169,4 @@ export interface JidokaApi {
   onChange(cb: () => void): () => void;
 }
 
-export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', listBacklog: 'jidoka:list-backlog', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', continueBuild: 'jidoka:continue-build', approvePlan: 'jidoka:approve-plan', dismissPlan: 'jidoka:dismiss-plan', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', prStatus: 'jidoka:pr-status', resolveConflicts: 'jidoka:resolve-conflicts', prChecks: 'jidoka:pr-checks', fixChecks: 'jidoka:fix-checks', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', openRun: 'jidoka:open-run', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', testJira: 'jidoka:test-jira', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', openItem: 'jidoka:open-item', watchError: 'jidoka:watch-error', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;
+export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', listBacklog: 'jidoka:list-backlog', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', continueBuild: 'jidoka:continue-build', startRefine: 'jidoka:start-refine', copyRefinement: 'jidoka:copy-refinement', approvePlan: 'jidoka:approve-plan', dismissPlan: 'jidoka:dismiss-plan', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', prStatus: 'jidoka:pr-status', resolveConflicts: 'jidoka:resolve-conflicts', prChecks: 'jidoka:pr-checks', fixChecks: 'jidoka:fix-checks', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', openRun: 'jidoka:open-run', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', testJira: 'jidoka:test-jira', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', openItem: 'jidoka:open-item', watchError: 'jidoka:watch-error', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;
