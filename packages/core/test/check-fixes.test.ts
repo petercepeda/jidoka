@@ -57,13 +57,14 @@ async function setup(checks: Lookup<CheckSummary> = { kind: 'found', value: fail
   };
   const absent = async () => ({ kind: 'absent' as const });
   const ref = { repo: 'acme/widgets', number: 7, url: 'https://github.com/acme/widgets/pull/7' };
-  const svc = new RunService({ store, runner, workspace, allowedModes: ['bypassPermissions'], streamPath: (id) => id, forge: {
+  const ended: string[] = [];
+  const svc = new RunService({ onRunEnd: (r) => ended.push(`${r.status} ${!!readFixes(r.findings)}`), store, runner, workspace, allowedModes: ['bypassPermissions'], streamPath: (id) => id, forge: {
     getPullRequest: async () => ({ kind: 'found', value: { ...ref, title: 't', body: '', headBranch: 'feat', baseBranch: 'main', headSha: 'a', state: prState, draft: false, mergeable: 'mergeable', reviewDecision: null } }),
     changedFiles: absent, readFileAtBase: absent, unresolvedThreads: absent, findPullRequestByBranch: absent, openPullRequest: async () => ({ ok: false, error: '' }),
     checks: async () => checks, checkLog: async (_r, c) => (c.url ? { kind: 'found', value: line('a.ts:3 unused') } : { kind: 'absent' }),
   } });
   store.createWorkItem({ id: 'w', title: 't', ticket: { provider: 'github', key: 'acme/widgets#7', url: ref.url }, createdAt: '2026-01-01T00:00:00Z' });
-  return { store, svc, starts, prepared, published };
+  return { store, svc, starts, prepared, published, ended };
 }
 test('a fix reads the checks and logs now, works on the pull request\'s own branch, and pushes to it (C4)', async () => {
   const t = await setup();
@@ -71,6 +72,7 @@ test('a fix reads the checks and logs now, works on the pull request\'s own bran
   assert.ok(r.ok);
   assert.ok(!(await t.svc.startFixChecks('w')).ok, 'one fix at a time (A5)');
   await r.done;
+  assert.deepEqual(t.ended, ['complete true'], 'the end is announced once, with the report already filed');
   assert.equal(t.prepared[0]!.continueBranch, 'feat');
   assert.match(t.starts[0]!.prompt, /a\.ts:3 unused/);
   assert.match(t.starts[0]!.prompt, /<check name="deploy" result="failure">\n\(Its log could not be read/);

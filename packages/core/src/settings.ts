@@ -41,6 +41,8 @@ export interface Settings {
   products?: Product[];
   /** The model for each kind of run, as the agent program names it. A kind left out uses that program's own default. */
   models?: Partial<Record<RunKind, string>>;
+  /** Only ever false: notifications are on unless the person turned them off. */
+  notifications?: false;
 }
 
 export const DEFAULT_SETTINGS: Settings = { repos: {}, maxPermission: 'bypassPermissions' };
@@ -106,6 +108,7 @@ export function normalizeSettings(raw: unknown): { settings: Settings; problems:
     else problems.push(`Ignored the model for "${k}": there is no such kind of run.`);
   }
   if (Object.keys(models).length) settings.models = models;
+  if (o.notifications === false) settings.notifications = false;
   return { settings, problems };
 }
 

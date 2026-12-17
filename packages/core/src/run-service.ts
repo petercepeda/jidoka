@@ -60,6 +60,8 @@ export interface RunServiceDeps {
   onReplyDraft?: (draftId: string) => Promise<unknown>;
   disclosure?: string;
   now?: () => Date;
+  /** Called once when a run is over and everything after it (pushing, opening the pull request, filing a draft) is done. */
+  onRunEnd?: (run: Run) => void;
   /** Called whenever stored state changed, so the UI can refresh. */
   onChange?: () => void;
 }
@@ -115,6 +117,14 @@ export class RunService {
 
   /** True while any run is in flight, so a settings change can wait for the next idle moment. */
   busy(): boolean { return this.handles.size > 0; }
+
+  /** Every run ends here, after its bookkeeping. */
+  private ended(runId: string, workItemId: string, kind: RunKind): void {
+    this.handles.delete(runId);
+    this.guard.release(workItemId, kind);
+    try { const run = this.d.store.getRun(runId); if (run) this.d.onRunEnd?.(run); } catch { /* the store is gone: the app is closing */ }
+    this.d.onChange?.();
+  }
 
   stop(runId: string): boolean {
     const h = this.handles.get(runId);
@@ -191,7 +201,7 @@ export class RunService {
     }).catch(() => {
       // never leave a run marked running because bookkeeping failed
       try { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt: this.now().toISOString() }); } catch { /* store gone */ }
-    }).finally(() => { this.handles.delete(runId); this.guard.release(workItemId, 'review'); this.d.onChange?.(); });
+    }).finally(() => this.ended(runId, workItemId, 'review'));
 
     return { ok: true, runId, workItemId, notes, done };
   }
@@ -276,7 +286,7 @@ export class RunService {
       try { await this.d.onReplyDraft?.(draftId); } catch { /* the draft stays open for the person to send */ }
     }).catch((e: unknown) => {
       try { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt: this.now().toISOString(), findings: `Bookkeeping failed: ${(e as Error).message}` }); } catch { /* store gone */ }
-    }).finally(() => { this.handles.delete(runId); this.guard.release(workItemId, 'address_comments'); this.d.onChange?.(); });
+    }).finally(() => this.ended(runId, workItemId, 'address_comments'));
 
     return { ok: true, runId, workItemId, notes, done };
   }
@@ -338,7 +348,7 @@ export class RunService {
       say(serializeFixes(parseFixes(r.finalMessage, failing.map((c) => c.name), { commits: pub.commits, ...(pub.files ? { files: pub.files } : {}) })));
     }).catch((e: unknown) => {
       try { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt: this.now().toISOString(), findings: `Bookkeeping failed: ${(e as Error).message}` }); } catch { /* store gone */ }
-    }).finally(() => { this.handles.delete(runId); this.guard.release(workItemId, 'fix_checks'); this.d.onChange?.(); });
+    }).finally(() => this.ended(runId, workItemId, 'fix_checks'));
 
     return { ok: true, runId, workItemId, notes, done };
   }
@@ -409,7 +419,7 @@ export class RunService {
     }
     done = done.catch((e: unknown) => {
       try { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt: this.now().toISOString(), findings: `Bookkeeping failed: ${(e as Error).message}` }); } catch { /* store gone */ }
-    }).finally(() => { this.handles.delete(runId); this.guard.release(workItemId, 'resolve_conflicts'); this.d.onChange?.(); });
+    }).finally(() => this.ended(runId, workItemId, 'resolve_conflicts'));
 
     return { ok: true, runId, workItemId, notes, done };
   }
@@ -503,7 +513,7 @@ export class RunService {
       await this.publishBuild(runId, { repo, cwd: ws.cwd, branch, base, ticket: target.pr, title: ticket.title, message: r.finalMessage });
     }).catch((e: unknown) => {
       try { store.updateRun(runId, { status: 'failed', reason: 'error', finishedAt: this.now().toISOString(), findings: `Bookkeeping failed: ${(e as Error).message}` }); } catch { /* store gone */ }
-    }).finally(() => { this.handles.delete(runId); this.guard.release(workItemId, 'implement'); this.d.onChange?.(); });
+    }).finally(() => this.ended(runId, workItemId, 'implement'));
 
     return { ok: true, runId, workItemId, notes, done };
   }

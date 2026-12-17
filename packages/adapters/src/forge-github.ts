@@ -1,5 +1,5 @@
 import type {
-  ChangedFile, CheckAnnotation, CheckSummary, FailedCheck, Forge, Lookup, PullRequest, PullRequestRef, PullRequestSummary, ReviewThread, ReviewThreadDetail,
+  ChangedFile, CheckAnnotation, CheckSummary, FailedCheck, Forge, Lookup, PrNews, PullRequest, PullRequestRef, PullRequestSummary, ReviewThread, ReviewThreadDetail,
 } from '@jidoka/core';
 import type { Exec } from './exec.js';
 
@@ -72,6 +72,33 @@ export class GitHubForge implements Forge {
     const r = await this.gh(['pr', 'diff', String(ref.number), '--repo', ref.repo]);
     if (r.code !== 0) return NOT_FOUND.test(r.stderr) ? { kind: 'absent' } : unavailable(r.stderr);
     return { kind: 'found', value: r.stdout };
+  }
+
+  async prNews(ref: PullRequestRef): Promise<Lookup<PrNews>> {
+    const [owner, name] = ref.repo.split('/');
+    const q = `query($o:String!,$n:String!,$num:Int!){repository(owner:$o,name:$n){pullRequest(number:$num){state mergeable viewerDidAuthor commits(last:1){nodes{commit{committedDate statusCheckRollup{state}}}}latestOpinionatedReviews(last:50){nodes{state submittedAt}}reviewThreads(last:100){nodes{isResolved comments(last:50){nodes{createdAt state viewerDidAuthor}}}}}}}`;
+    const r = await this.graphql<any>(q, { o: owner, n: name, num: ref.number });
+    if (!r.ok) return r.notFound ? { kind: 'absent' } : unavailable(r.error);
+    if (r.value.errors?.length) { const e = r.value.errors.map((x) => x.message).join('; '); return NOT_FOUND.test(e) ? { kind: 'absent' } : unavailable(e); }
+    const pr: any = (r.value.data as any)?.repository?.pullRequest;
+    if (!pr) return { kind: 'absent' };
+    const own = !!pr.viewerDidAuthor;
+    const head = pr.commits.nodes[0]?.commit;
+    const rollup = head?.statusCheckRollup?.state;
+    const newest = (times: string[]) => times.filter(Boolean).sort().pop();
+    const asked = newest(pr.latestOpinionatedReviews.nodes.filter((v: any) => v.state === 'CHANGES_REQUESTED').map((v: any) => v.submittedAt));
+    const waiting = newest(pr.reviewThreads.nodes.filter((t: any) => !t.isResolved).map((t: any) => {
+      const said = t.comments.nodes.filter((c: any) => c.state !== 'PENDING');
+      const last = said[said.length - 1];
+      return last && !last.viewerDidAuthor && (own || said.some((c: any) => c.viewerDidAuthor)) ? last.createdAt : '';
+    }));
+    return { kind: 'found', value: {
+      own, state: pr.state === 'MERGED' ? 'merged' : pr.state === 'CLOSED' ? 'closed' : 'open',
+      checks: !rollup ? 'none' : rollup === 'SUCCESS' ? 'passing' : rollup === 'FAILURE' || rollup === 'ERROR' ? 'failing' : 'pending',
+      mergeable: pr.mergeable === 'MERGEABLE' ? 'mergeable' : pr.mergeable === 'CONFLICTING' ? 'conflicting' : 'unknown',
+      ...(asked && !(head?.committedDate > asked) ? { changesRequestedAt: asked } : {}),
+      ...(waiting ? { waitingCommentAt: waiting } : {}),
+    } };
   }
 
   /** Unresolved state needs the graph API; the simple view cannot answer it (C2). */

@@ -4,6 +4,8 @@
  * `{ kind: "unavailable" }`, which is not the same as "asked and there is nothing" (E2).
  */
 
+import type { PrNews } from './pr-watch.js';
+
 export type Lookup<T> = { kind: 'found'; value: T } | { kind: 'absent' } | { kind: 'unavailable'; error?: string };
 
 export interface PullRequestRef {
@@ -82,6 +84,8 @@ export interface Forge {
   listOpenPullRequests(repo: string, limit?: number): Promise<Lookup<PullRequestSummary[]>>;
   getPullRequest(ref: PullRequestRef): Promise<Lookup<PullRequest>>;
   changedFiles(ref: PullRequestRef): Promise<Lookup<ChangedFile[]>>;
+  /** Everything the inbox watches for on a pull request, in one request. */
+  prNews(ref: PullRequestRef): Promise<Lookup<PrNews>>;
   /** The pull request's unified diff, to check that review comments point at lines it shows. */
   pullRequestDiff(ref: PullRequestRef): Promise<Lookup<string>>;
   reviewThreads(ref: PullRequestRef): Promise<Lookup<ReviewThread[]>>;

@@ -175,3 +175,31 @@ test('a check run elsewhere has no log here, which is not the same as one that c
   assert.equal(s.calls.length, 0);
   assert.equal((await f.checkLog(ref, { name: 'x', result: 'failure', url: 'https://github.com/a/b/actions/runs/1/job/2' })).kind, 'unavailable');
 });
+const at = (h: number) => `2026-01-01T${h}:00:00Z`;
+const said = (h: number, mine = false, state = 'SUBMITTED') => ({ createdAt: at(h), state, viewerDidAuthor: mine });
+const thread = (comments: object[], isResolved = false) => ({ isResolved, comments: { nodes: comments } });
+const news = async (pr: object) => {
+  const r = await new GitHubForge(script(() => ok({ data: { repository: { pullRequest: { state: 'OPEN', mergeable: 'MERGEABLE', viewerDidAuthor: true, commits: { nodes: [{ commit: { committedDate: at(12), statusCheckRollup: { state: 'SUCCESS' } } }] }, latestOpinionatedReviews: { nodes: [] }, reviewThreads: { nodes: [] }, ...pr } } } })).exec).prNews(ref);
+  assert.ok(r.kind === 'found');
+  return r.value;
+};
+test('a comment waits for the person until they answer it or it is resolved (C2)', async () => {
+  const waiting = async (threads: object[], own = true) => (await news({ viewerDidAuthor: own, reviewThreads: { nodes: threads } })).waitingCommentAt;
+  assert.equal(await waiting([thread([said(13)]), thread([said(14)]), thread([said(15)], true)]), at(14));
+  assert.equal(await waiting([thread([said(13), said(14, true)])]), undefined, 'answered');
+  assert.equal(await waiting([thread([said(13), said(14, true, 'PENDING')])]), at(13), 'a reply still in a pending review has not been sent');
+  assert.equal(await waiting([thread([said(13)])], false), undefined, 'a thread on someone else\'s pull request that the person is not in');
+  assert.equal(await waiting([thread([said(13, true), said(14)])], false), at(14));
+});
+test('requested changes wait for the person only until they commit something newer', async () => {
+  const asked = async (h: number) => (await news({ latestOpinionatedReviews: { nodes: [{ state: 'APPROVED', submittedAt: at(16) }, { state: 'CHANGES_REQUESTED', submittedAt: at(h) }] } })).changesRequestedAt;
+  assert.equal(await asked(13), at(13));
+  assert.equal(await asked(11), undefined);
+});
+test('no checks at all is not the same as passing (G3), and a lookup that failed is not an empty one', async () => {
+  const checks = async (rollup: object | null) => (await news({ commits: { nodes: [{ commit: { committedDate: at(12), statusCheckRollup: rollup } }] } })).checks;
+  assert.deepEqual([await checks(null), await checks({ state: 'ERROR' }), await checks({ state: 'EXPECTED' }), await checks({ state: 'SUCCESS' })], ['none', 'failing', 'pending', 'passing']);
+  const answer = async (errors: string) => (await new GitHubForge(script(() => ok({ errors: [{ message: errors }] })).exec).prNews(ref)).kind;
+  assert.equal(await answer('Could not resolve to a PullRequest with the number of 7.'), 'absent');
+  assert.equal(await answer('Something went wrong'), 'unavailable');
+});

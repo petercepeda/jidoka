@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import type { PrWatch } from './pr-watch.js';
 import type { Draft, DraftKind, DraftStatus, PlanState, Run, RunKind, RunStatus, TicketRef, Usage, WorkItem, OutcomeReason } from './model.js';
 
 /**
@@ -25,6 +26,10 @@ export interface Store {
   updateDraftBody(id: string, body: string): void;
   getDraft(id: string): Draft | undefined;
   draftsForWorkItem(workItemId: string): Draft[];
+
+  /** The last look at each work item's pull request. */
+  listPrWatches(): PrWatch[];
+  savePrWatch(w: PrWatch): void;
 
   close(): void;
 }
@@ -83,6 +88,8 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE runs ADD COLUMN pr_url TEXT;`,
   // 3: when the person last opened a run in the history
   `ALTER TABLE runs ADD COLUMN opened_at TEXT;`,
+  // 4: the last look at each work item's pull request, as JSON: it is only ever read and replaced whole
+  `CREATE TABLE pr_watches (work_item_id TEXT PRIMARY KEY REFERENCES work_items(id), body TEXT NOT NULL);`,
 ];
 
 type Row = Record<string, unknown>;
@@ -333,6 +340,16 @@ export class SqliteStore implements Store {
     return (this.db
       .prepare('SELECT * FROM drafts WHERE work_item_id = ? ORDER BY created_at ASC, id ASC')
       .all(workItemId) as Row[]).map(draftFrom);
+  }
+
+  listPrWatches(): PrWatch[] {
+    return (this.db.prepare('SELECT body FROM pr_watches').all() as Row[]).map((r) => JSON.parse(String(r.body)) as PrWatch);
+  }
+
+  savePrWatch(w: PrWatch): void {
+    this.transaction(() => {
+      this.db.prepare('INSERT INTO pr_watches (work_item_id, body) VALUES (?, ?) ON CONFLICT (work_item_id) DO UPDATE SET body = excluded.body').run(w.workItemId, JSON.stringify(w));
+    });
   }
 
   close(): void {
