@@ -12,6 +12,16 @@ export interface JiraSettings {
   projectKey?: string;
 }
 
+/** A part of a Jira project, and the repositories its tickets are built in. */
+export interface Product {
+  name: string;
+  project: string;
+  /** Only tickets with one of these components. None means the whole project. */
+  components?: string[];
+  /** "owner/name", each one of the configured repositories. */
+  repos: string[];
+}
+
 /** Per-user settings. Profiles and sign-in come later; until then there is one set per person on this machine. */
 export interface Settings {
   /** "owner/name" -> the person's local clone. Jidoka never clones on its own. */
@@ -27,6 +37,7 @@ export interface Settings {
   /** The one line that discloses agent speech (D1). Empty means the built-in line. */
   disclosure?: string;
   jira?: JiraSettings;
+  products?: Product[];
 }
 
 export const DEFAULT_SETTINGS: Settings = { repos: {}, maxPermission: 'bypassPermissions' };
@@ -37,6 +48,28 @@ export const allowedModesFor = (max: PermissionMode): PermissionMode[] => PERMIS
 
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+
+/** A leading ~ is the home folder, as in a shell. Nothing that opens a folder or starts a program would know that. */
+export const expandHome = (p: string, home: string): string => (/^~(?=$|[\\/])/.test(p) ? home + p.slice(1) : p);
+
+/** The settings as the app uses them. What is saved and shown keeps the ~, so it still works on another computer. */
+export function expandPaths(s: Settings, home: string): Settings {
+  const out: Settings = { ...s, repos: Object.fromEntries(Object.entries(s.repos).map(([k, v]) => [k, expandHome(v, home)])) };
+  for (const k of ['workRoot', 'claudePath', 'ghPath'] as const) { const v = s[k]; if (v) out[k] = expandHome(v, home); }
+  return out;
+}
+
+function normalizeProducts(raw: unknown, repos: Record<string, string>, problems: string[]): Product[] {
+  const list = (v: unknown) => [...new Set((Array.isArray(v) ? v : []).map(str).filter((x): x is string => !!x))];
+  return (Array.isArray(raw) ? raw : []).flatMap((r): Product[] => {
+    const o = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
+    const name = str(o.name), project = str(o.project)?.toUpperCase();
+    if (!name || !project) { problems.push(`Ignored the product "${name ?? project ?? ''}": it needs a name and a Jira project key.`); return []; }
+    const components = list(o.components), named = list(o.repos);
+    for (const x of named) if (!Object.hasOwn(repos, x)) problems.push(`The product ${name} names ${x}, which is not one of your repositories.`);
+    return [{ name, project, ...(components.length ? { components } : {}), repos: named.filter((x) => Object.hasOwn(repos, x)) }];
+  });
+}
 
 /** Reads whatever is on disk, keeping what is usable and reporting what is not. Never throws. */
 export function normalizeSettings(raw: unknown): { settings: Settings; problems: string[] } {
@@ -60,8 +93,12 @@ export function normalizeSettings(raw: unknown): { settings: Settings; problems:
   const j = (o.jira && typeof o.jira === 'object' ? o.jira : {}) as Record<string, unknown>;
   const url = str(j.baseUrl), email = str(j.email), estimateField = str(j.estimateField), projectKey = str(j.projectKey)?.toUpperCase();
   if (url || email || estimateField || projectKey) settings.jira = { baseUrl: jiraSite(url) ?? url ?? '', email: email ?? '', ...(estimateField ? { estimateField } : {}), ...(projectKey ? { projectKey } : {}) };
+  const products = normalizeProducts(o.products, repos, problems);
+  if (products.length) settings.products = products;
   return { settings, problems };
 }
+
+const PROJECT_KEY = /^[A-Z][A-Z0-9_]*$/;
 
 /** What is missing or wrong in the Jira connection. Empty means it can be used. */
 export function jiraProblems(j: JiraSettings): string[] {
@@ -69,7 +106,7 @@ export function jiraProblems(j: JiraSettings): string[] {
   if (!jiraSite(j.baseUrl)) out.push('The Jira site needs an address like https://example.atlassian.net.');
   if (!/^[^\s@:]+@[^\s@:]+$/.test(j.email)) out.push('Jira needs the email you sign in with.');
   if (j.estimateField && !/^customfield_\d+$/.test(j.estimateField)) out.push('The Jira estimate field is an id like customfield_10016.');
-  if (j.projectKey && !/^[A-Z][A-Z0-9_]*$/.test(j.projectKey)) out.push('The Jira project is its key, like DEMO.');
+  if (j.projectKey && !PROJECT_KEY.test(j.projectKey)) out.push('The Jira project is its key, like DEMO.');
   return out;
 }
 
@@ -83,5 +120,11 @@ export function validateSettings(s: Settings): string[] {
   if (!PERMISSION_ORDER.includes(s.maxPermission)) out.push('Choose a permission level.');
   if (s.disclosure !== undefined && (/[\r\n]/.test(s.disclosure) || s.disclosure.length > 200)) out.push('The disclosure line must be one line of at most 200 characters.');
   if (s.jira) out.push(...jiraProblems(s.jira));
+  const seen = new Set<string>();
+  for (const p of s.products ?? []) {
+    if (seen.has(p.name.toLowerCase())) out.push(`The product ${p.name} is listed twice.`);
+    seen.add(p.name.toLowerCase());
+    if (!PROJECT_KEY.test(p.project)) out.push(`The product ${p.name} needs a Jira project key, like DEMO.`);
+  }
   return out;
 }

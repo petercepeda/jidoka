@@ -22,6 +22,7 @@
     "./composition": "./src/composition.ts",
     "./resolution": "./src/resolution.ts",
     "./history": "./src/history.ts",
-    "./ticket-keys": "./src/ticket-keys.ts"
+    "./ticket-keys": "./src/ticket-keys.ts",
+    "./products": "./src/products.ts"
   }
 }
