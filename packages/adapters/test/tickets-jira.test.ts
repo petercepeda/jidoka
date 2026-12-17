@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { JiraTickets, JiraError, markdownToAdf, type HttpFetch } from '../src/index.js';
+import { JiraTickets, JiraError, httpFetch, markdownToAdf, type HttpFetch } from '../src/index.js';
 
 type Call = { method: string; url: string; body?: any; auth?: string };
 function server(handler: (c: Call) => { status?: number; json?: unknown }) {
@@ -90,4 +90,43 @@ test('writes are refused if conversion would drop a word (H4 guard)', async () =
   // sanity: ordinary text passes the guard
   assert.equal((await j.addComment('A-1', 'plain words')).ok, true);
   assert.equal(markdownToAdf('x').content.length, 1);
+});
+
+test('a rejected token is never read as a missing ticket or an empty project', async () => {
+  // Jira Cloud answers these two as if to an anonymous visitor, and only /myself admits the token was refused.
+  const signedOut = () => server((c) => (c.url.endsWith('/myself') ? { status: 401 } : c.method === 'POST' ? { json: { issues: [] } } : { status: 404 }));
+  await assert.rejects(signedOut().jira().getTicket('DEMO-12'), /email and API token were not accepted/);
+  await assert.rejects(signedOut().jira().searchBacklog({ project: 'DEMO' }), JiraError);
+  const signedIn = server((c) => (c.url.endsWith('/myself') ? { json: { displayName: 'Sam' } } : c.method === 'POST' ? { json: { issues: [] } } : { status: 404 }));
+  assert.equal(await signedIn.jira().getTicket('DEMO-12'), undefined);
+  assert.deepEqual(await signedIn.jira().searchBacklog({ project: 'DEMO' }), []);
+});
+test('checkConnection signs in, then checks the project and the estimate field, and says which one is wrong', async () => {
+  const site = (over: Record<string, { status?: number; json?: unknown }> = {}) => server((c) => {
+    const p = new URL(c.url).pathname;
+    return over[p] ?? { json: p.endsWith('/field') ? [{ id: 'customfield_1' }] : { displayName: 'Sam' } };
+  });
+  assert.deepEqual(await site().jira().checkConnection(), { ok: true, detail: 'Signed in as Sam' });
+  assert.deepEqual(await site().jira({ estimateField: 'customfield_1' }).checkConnection('DEMO'), { ok: true, detail: 'Signed in as Sam · can read DEMO' });
+  const bad = async (s: ReturnType<typeof site>, extra = {}) => { const r = await s.jira(extra).checkConnection('DEMO'); assert.equal(r.ok, false); return r.detail; };
+  assert.match(await bad(site({ '/rest/api/3/myself': { status: 401 } })), /not accepted/);
+  assert.match(await bad(site({ '/rest/api/3/myself': { status: 404 } })), /no Jira at this address/);
+  assert.match(await bad(site({ '/rest/api/3/myself': { status: 302 } })), /check the site address/);
+  assert.match(await bad(site({ '/rest/api/3/project/DEMO': { status: 404 } })), /Signed in as Sam, but project DEMO was not found/);
+  assert.match(await bad(site(), { estimateField: 'customfield_2' }), /no field customfield_2/);
+  const down = new JiraTickets({ baseUrl: 'https://example.atlassian.net', email: 'a@b.c', token: 't0ken', fetch: async () => { throw new Error('Could not reach example.atlassian.net (ENOTFOUND).'); } });
+  assert.deepEqual(await down.checkConnection(), { ok: false, detail: 'Could not reach example.atlassian.net (ENOTFOUND).' });
+});
+test('Jira\'s own reason is passed on, and a web page is not', async () => {
+  await assert.rejects(server(() => ({ status: 400, json: { errorMessages: ['The value DEMO does not exist.'], errors: {} } })).jira().searchBacklog({ project: 'DEMO' }), /Jira 400: The value DEMO does not exist\./);
+  const html: HttpFetch = async () => ({ status: 503, ok: false, text: async () => '<html><body>Down</body></html>' });
+  await assert.rejects(new JiraTickets({ baseUrl: 'https://example.atlassian.net', email: 'a@b.c', token: 't', fetch: html }).getTicket('DEMO-12'), /web page instead of data/);
+});
+test('httpFetch never follows a redirect with the sign-in on it, and names the site it could not reach', async () => {
+  let seen: RequestInit | undefined;
+  const ok = httpFetch(1000, (async (_u: string, init: RequestInit) => { seen = init; return new Response('{}', { status: 200 }); }) as typeof fetch);
+  const r = await ok('https://example.atlassian.net/x', { method: 'GET', headers: { Authorization: 'Basic x' } });
+  assert.deepEqual([r.status, r.ok, await r.text(), seen!.redirect], [200, true, '{}', 'manual']);
+  const down = httpFetch(1000, (async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } }); }) as typeof fetch);
+  await assert.rejects(down('https://example.atlassian.net/x', { method: 'GET', headers: {} }), /Could not reach example\.atlassian\.net \(ENOTFOUND\)/);
 });

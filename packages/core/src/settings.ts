@@ -1,4 +1,16 @@
 import type { PermissionMode } from './agent.js';
+import { jiraSite } from './ticket-keys.js';
+
+/** How to reach the person's Jira. The API token is not here: it is kept encrypted, apart from the settings (I5). */
+export interface JiraSettings {
+  /** The site, e.g. https://example.atlassian.net */
+  baseUrl: string;
+  email: string;
+  /** The custom field holding the estimate, if the site uses one. Without it the estimate is "not checked" (G3). */
+  estimateField?: string;
+  /** The project whose open tickets are listed for picking. */
+  projectKey?: string;
+}
 
 /** Per-user settings. Profiles and sign-in come later; until then there is one set per person on this machine. */
 export interface Settings {
@@ -14,6 +26,7 @@ export interface Settings {
   maxPermission: PermissionMode;
   /** The one line that discloses agent speech (D1). Empty means the built-in line. */
   disclosure?: string;
+  jira?: JiraSettings;
 }
 
 export const DEFAULT_SETTINGS: Settings = { repos: {}, maxPermission: 'bypassPermissions' };
@@ -44,7 +57,20 @@ export function normalizeSettings(raw: unknown): { settings: Settings; problems:
   }
   const settings: Settings = { repos, maxPermission };
   for (const k of ['workRoot', 'claudePath', 'ghPath', 'disclosure'] as const) { const v = str(o[k]); if (v) settings[k] = v; }
+  const j = (o.jira && typeof o.jira === 'object' ? o.jira : {}) as Record<string, unknown>;
+  const url = str(j.baseUrl), email = str(j.email), estimateField = str(j.estimateField), projectKey = str(j.projectKey)?.toUpperCase();
+  if (url || email || estimateField || projectKey) settings.jira = { baseUrl: jiraSite(url) ?? url ?? '', email: email ?? '', ...(estimateField ? { estimateField } : {}), ...(projectKey ? { projectKey } : {}) };
   return { settings, problems };
+}
+
+/** What is missing or wrong in the Jira connection. Empty means it can be used. */
+export function jiraProblems(j: JiraSettings): string[] {
+  const out: string[] = [];
+  if (!jiraSite(j.baseUrl)) out.push('The Jira site needs an address like https://example.atlassian.net.');
+  if (!/^[^\s@:]+@[^\s@:]+$/.test(j.email)) out.push('Jira needs the email you sign in with.');
+  if (j.estimateField && !/^customfield_\d+$/.test(j.estimateField)) out.push('The Jira estimate field is an id like customfield_10016.');
+  if (j.projectKey && !/^[A-Z][A-Z0-9_]*$/.test(j.projectKey)) out.push('The Jira project is its key, like DEMO.');
+  return out;
 }
 
 /** What stops a save. Empty means the settings can be stored. */
@@ -56,5 +82,6 @@ export function validateSettings(s: Settings): string[] {
   }
   if (!PERMISSION_ORDER.includes(s.maxPermission)) out.push('Choose a permission level.');
   if (s.disclosure !== undefined && (/[\r\n]/.test(s.disclosure) || s.disclosure.length > 200)) out.push('The disclosure line must be one line of at most 200 characters.');
+  if (s.jira) out.push(...jiraProblems(s.jira));
   return out;
 }

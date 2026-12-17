@@ -23,6 +23,14 @@ export class JiraError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
+/** Why Jira said no, in words. Its own messages when it gave any; never a page of HTML. */
+function explain(status: number, json: any, text: string): string {
+  const own = [...(Array.isArray(json?.errorMessages) ? json.errorMessages : []), ...Object.values(json?.errors ?? {})].filter((x) => typeof x === 'string').join(' ');
+  if (status === 401) return 'the email and API token were not accepted';
+  if (status >= 300 && status < 400) return 'it answered with a redirect, so check the site address';
+  return own.slice(0, 300) || (/^\s*</.test(text) ? 'it answered with a web page instead of data' : text.slice(0, 300)) || 'no reason given';
+}
+
 function typeOf(name: string, subtask: boolean): TicketType {
   const n = name.toLowerCase();
   if (subtask || n.includes('sub-task') || n === 'subtask') return 'subtask';
@@ -58,7 +66,37 @@ export class JiraTickets implements TicketProvider {
     });
     const text = await res.text();
     let json: any; try { json = text ? JSON.parse(text) : undefined; } catch { json = undefined; }
-    return { status: res.status, json, text: res.ok ? text : text.slice(0, 300) };
+    return { status: res.status, json, text: res.ok ? text : explain(res.status, json, text) };
+  }
+
+  /**
+   * Jira Cloud treats a rejected token as an anonymous visitor on some endpoints: a ticket is "not found" and a
+   * search is empty. So before either is believed, check that the sign-in still works.
+   */
+  private async confirmSignedIn(): Promise<void> {
+    const me = await this.call('GET', '/rest/api/3/myself');
+    if (me.status === 401 || me.status === 403) throw new JiraError(me.status, `Jira ${me.status}: ${me.text}`);
+  }
+
+  /** For the Test button: signs in, then checks that the configured project and estimate field exist. Never throws. */
+  async checkConnection(projectKey?: string): Promise<{ ok: boolean; detail: string }> {
+    try {
+      const me = await this.call('GET', '/rest/api/3/myself');
+      if (me.status === 404) return { ok: false, detail: 'There is no Jira at this address. Check the site address.' };
+      if (me.status !== 200 || !me.json) return { ok: false, detail: `Jira ${me.status}: ${me.status === 200 ? 'it answered with a web page instead of data' : me.text}` };
+      const who = `Signed in as ${me.json.displayName ?? this.cfg.email}`;
+      if (projectKey) {
+        const p = await this.call('GET', `/rest/api/3/project/${encodeURIComponent(projectKey)}`);
+        if (p.status === 404) return { ok: false, detail: `${who}, but project ${projectKey} was not found or you do not have access to it.` };
+        if (p.status !== 200) return { ok: false, detail: `${who}, but project ${projectKey} could not be read. Jira ${p.status}: ${p.text}` };
+      }
+      if (this.cfg.estimateField) {
+        const f = await this.call('GET', '/rest/api/3/field');
+        if (f.status !== 200 || !Array.isArray(f.json)) return { ok: false, detail: `${who}, but the fields could not be read. Jira ${f.status}: ${f.text.slice(0, 300)}` };
+        if (!f.json.some((x: any) => x?.id === this.cfg.estimateField)) return { ok: false, detail: `${who}, but there is no field ${this.cfg.estimateField}.` };
+      }
+      return { ok: true, detail: projectKey ? `${who} · can read ${projectKey}` : who };
+    } catch (e) { return { ok: false, detail: (e as Error).message }; }
   }
 
   private fields(): string[] { return this.cfg.estimateField ? [...BASE_FIELDS, this.cfg.estimateField] : BASE_FIELDS; }
@@ -93,7 +131,7 @@ export class JiraTickets implements TicketProvider {
   /** undefined means the ticket does not exist; any other failure throws, so it is never mistaken for absence. */
   async getTicket(key: string): Promise<Ticket | undefined> {
     const r = await this.call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}?fields=${this.fields().join(',')}`);
-    if (r.status === 404) return undefined;
+    if (r.status === 404) { await this.confirmSignedIn(); return undefined; }
     if (r.status < 200 || r.status >= 300) throw new JiraError(r.status, `Jira ${r.status}: ${r.text}`);
     return this.toTicket(r.json);
   }
@@ -106,7 +144,9 @@ export class JiraTickets implements TicketProvider {
           .filter(Boolean).join(' AND ') + ' ORDER BY rank ASC';
     const r = await this.call('POST', '/rest/api/3/search/jql', { jql, fields: this.fields(), maxResults: Math.min(q.limit ?? 50, 100) });
     if (r.status < 200 || r.status >= 300) throw new JiraError(r.status, `Jira ${r.status}: ${r.text}`);
-    return (r.json?.issues ?? []).map((i: any) => this.toTicket(i));
+    if (!Array.isArray(r.json?.issues)) throw new JiraError(r.status, 'Jira answered the search with something that is not a list of tickets.');
+    if (!r.json.issues.length) await this.confirmSignedIn();
+    return r.json.issues.map((i: any) => this.toTicket(i));
   }
 
   private fail(r: { status: number; text: string }): WriteResult { return { ok: false, error: `Jira ${r.status}: ${r.text}` }; }
