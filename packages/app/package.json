@@ -9,7 +9,9 @@
     "build": "vite build && node scripts/build-main.mjs",
     "dev": "node scripts/dev.mjs",
     "start": "npm run build && electron .",
-    "test": "node --import tsx --test --test-reporter=spec \"test/**/*.test.ts\""
+    "test": "node --import tsx --test --test-reporter=spec \"test/**/*.test.ts\"",
+    "package": "node scripts/package.mjs",
+    "install-app": "node scripts/package.mjs --install"
   },
   "dependencies": {
     "@jidoka/adapters": "*",
@@ -28,6 +30,7 @@
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^5.0.0",
     "electron": "^45.0.0",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.25.0",
     "tailwindcss": "^4.0.0",
     "vite": "^7.0.0"

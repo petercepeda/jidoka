@@ -36,3 +36,18 @@ npm test                        # core and adapter tests
 ```
 
 With an empty store the inbox offers "Load sample data".
+
+## Installing on a Mac
+
+Build it on the Mac that will run it. It is then never marked as downloaded, so it opens without a warning; it is signed for that computer only.
+
+```
+npm install
+npm run install-app -w @jidoka/app    # builds Jidoka.app and puts it in /Applications
+```
+
+Run the same line again to update. `npm run package -w @jidoka/app` builds it into `packages/app/release` without installing (on Windows too).
+
+Opened from the Dock, an app does not get the PATH your Terminal has, so Jidoka asks your login shell for it at start. That way `claude`, `gh` and Homebrew's `git` are found as they are in Terminal. Sign in to each once, in Terminal: `claude` and `gh auth login`.
+
+The installed app keeps its data in the same folder as `npm run dev`, so settings and history carry over.

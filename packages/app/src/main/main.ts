@@ -4,9 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, refinementText, refinementView, previewTicketUpdate, updateTicket, createSplit, editPiece, previewSplit, splitView, editFindings, findingsText, findingsView, postComment, previewComment, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, gather, PrWatcher, runNotice, buildInbox, buildToContinue, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Notice, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
-import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, handedOn, httpFetch, readTail, spawnProcess, trackedFiles } from '@jidoka/adapters';
+import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, handedOn, httpFetch, loginPath, readTail, spawnProcess, trackedFiles } from '@jidoka/adapters';
 import { IPC, type AddResult, type Candidate, type AuditView, type BacklogRow, type BacklogView, type BuildView, type CheckoutCandidate, type JiraTokenState, type RefineChanges, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
 
+// The installed app keeps its data where the one run from source does, so settings, history and the Jira token carry over.
+if (app.isPackaged) app.setPath('userData', path.join(app.getPath('appData'), '@jidoka', 'app'));
 // One process owns the store and background work (A6).
 if (!app.requestSingleInstanceLock()) app.quit();
 
@@ -316,7 +318,9 @@ function createWindow() {
 // Windows shows notifications only for a program it can name.
 if (isWin) app.setAppUserModelId(app.isPackaged ? 'Jidoka' : process.execPath);
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  // Opened from the Dock or Finder, a Mac app cannot see the tools Terminal can. Everything started later inherits the fixed PATH.
+  if (!isWin) process.env.PATH = await loginPath(execCommand(process.env.SHELL || '/bin/zsh', 5_000), process.env.PATH ?? '', os.homedir());
   ipcMain.handle(IPC.inbox, () => inbox());
   ipcMain.handle(IPC.watchError, () => watchError);
   ipcMain.handle(IPC.sample, () => { seedDemo(getStore()); return inbox(); });
