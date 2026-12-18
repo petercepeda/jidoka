@@ -163,6 +163,14 @@ export class JiraTickets implements TicketProvider {
     return r.status >= 200 && r.status < 300 ? { ok: true, ...(r.json?.id ? { id: String(r.json.id) } : {}) } : this.fail(r);
   }
 
+  /** The newest comments, read back the way this adapter writes them, so the same text compares equal. */
+  async hasComment(key: string, markdown: string): Promise<boolean> {
+    const r = await this.call('GET', `/rest/api/3/issue/${encodeURIComponent(key)}/comment?orderBy=-created&maxResults=50`);
+    if (r.status < 200 || r.status >= 300) throw new JiraError(r.status, `Jira ${r.status}: ${r.text}`);
+    const want = adfToMarkdown(markdownToAdf(markdown));
+    return (r.json?.comments ?? []).some((c: any) => sameText(adfToMarkdown(c.body), want));
+  }
+
   asStored(_key: string, markdown: string): string { return adfToMarkdown(markdownToAdf(stripProposalHeadings(markdown))); }
 
   /** The old description is kept, node for node, under an "Original description" heading (H2). */

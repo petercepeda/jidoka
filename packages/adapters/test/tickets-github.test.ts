@@ -60,6 +60,12 @@ test('an issue created a moment ago is found before search has heard of it, so a
   assert.deepEqual(await gh.listSubtaskTitles('acme/widgets#7'), ['Old', 'New']);
   await assert.rejects(fake((args) => (args.includes('--search') ? { stdout: '[]' } : { code: 1, stderr: 'rate limited' })).gh.listSubtaskTitles('acme/widgets#7'), /rate limited/);
 });
+test('a comment already on the issue is recognised, and a failed lookup throws', async () => {
+  const { gh } = fake(() => ({ stdout: JSON.stringify({ comments: [{ body: 'Use the queue.\r\n' }] }) }));
+  assert.equal(await gh.hasComment('acme/widgets#7', 'Use the queue.'), true);
+  assert.equal(await gh.hasComment('acme/widgets#7', 'Something else.'), false);
+  await assert.rejects(fake(() => ({ code: 1, stderr: 'rate limited' })).gh.hasComment('acme/widgets#7', 'x'), /rate limited/);
+});
 
 test('listing open issues maps the fields a picker needs, and a failure throws instead of looking empty', async () => {
   const raw = [{ number: 3, title: 'T', url: 'u', labels: [{ name: 'bug' }], author: { login: 'pete' }, updatedAt: '2026-12-01T00:00:00Z' }, { number: 2, title: 'U', url: 'v', labels: [], author: null }];

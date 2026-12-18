@@ -28,6 +28,7 @@
     "./plan": "./src/plan.ts",
     "./check-fixes": "./src/check-fixes.ts",
     "./refinement": "./src/refinement.ts",
-    "./split": "./src/split.ts"
+    "./split": "./src/split.ts",
+    "./spike": "./src/spike.ts"
   }
 }

@@ -73,6 +73,8 @@ export interface TicketProvider {
   searchBacklog(query: BacklogQuery): Promise<Ticket[]>;
   /** The only three writes that exist (H1). Each caller confirms with the person first. */
   addComment(key: string, markdown: string): Promise<WriteResult>;
+  /** Whether a recent comment already says this, as it does when a post went through but its answer was lost. Throws when it could not ask. */
+  hasComment(key: string, markdown: string): Promise<boolean>;
   /** How this text reads back once the tracker has stored it. A format of its own can change the marks, though never the words. */
   asStored(key: string, markdown: string): string;
   /** Refuses, with `changed`, when the description is no longer what `guard.expect` says. */
@@ -111,6 +113,7 @@ export class FakeTicketProvider implements TicketProvider {
     this.comments.push({ key, markdown });
     return { ok: true };
   }
+  async hasComment(key: string, markdown: string) { return this.comments.some((c) => c.key === key && sameText(c.markdown, markdown)); }
   async replaceDescription(key: string, markdown: string, guard: ReplaceGuard): Promise<WriteResult> {
     const t = this.tickets.get(key);
     if (!t) return { ok: false, error: `no ticket ${key}` };

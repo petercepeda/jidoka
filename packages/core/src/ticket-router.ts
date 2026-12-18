@@ -33,6 +33,7 @@ export class TicketRouter implements TicketProvider {
   asStored(key: string, markdown: string): string { return this.forKey(key).asStored(key, markdown); }
   async listSubtaskTitles(key: string): Promise<string[]> { return this.forKey(key).listSubtaskTitles(key); }
   async whyNoSubtasks(key: string): Promise<string | undefined> { return this.forKey(key).whyNoSubtasks(key); }
+  async hasComment(key: string, markdown: string): Promise<boolean> { return this.forKey(key).hasComment(key, markdown); }
   addComment(key: string, markdown: string): Promise<WriteResult> { return this.write(key, (p) => p.addComment(key, markdown)); }
   replaceDescription(key: string, markdown: string, guard: ReplaceGuard): Promise<WriteResult> { return this.write(key, (p) => p.replaceDescription(key, markdown, guard)); }
   createSubtask(parentKey: string, title: string, markdown: string): Promise<WriteResult> { return this.write(parentKey, (p) => p.createSubtask(parentKey, title, markdown)); }

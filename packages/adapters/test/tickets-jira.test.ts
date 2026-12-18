@@ -95,6 +95,14 @@ test('a ticket that cannot have subtasks is found out before anything is created
   assert.equal((await epic.jira().createSubtask('DEMO-1', 'c', 'x')).ok, false);
   assert.ok(epic.calls.every((c) => c.method === 'GET'));
 });
+test('a comment already posted is recognised, though Jira gave back its marks differently, and a failed lookup is not a no', async () => {
+  const posted = { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Use ' }, { type: 'text', text: 'the queue', marks: [{ type: 'em' }] }] }] };
+  const s = server(() => ({ json: { comments: [{ body: posted }] } }));
+  assert.equal(await s.jira().hasComment('DEMO-1', 'Use _the queue_'), true);
+  assert.equal(await s.jira().hasComment('DEMO-1', 'Use the queue'), false);
+  assert.match(s.calls[0]!.url, /\/issue\/DEMO-1\/comment\?orderBy=-created/);
+  await assert.rejects(server(() => ({ status: 503 })).jira().hasComment('DEMO-1', 'x'), JiraError);
+});
 test('writes are refused if conversion would drop a word (H4 guard)', async () => {
   const j = server(() => ({ status: 201, json: {} })).jira();
   // sanity: ordinary text passes the guard

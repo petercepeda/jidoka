@@ -17,7 +17,7 @@ test('each state says why it is where it is', () => {
   assert.equal(row('w2').attention, 'needs_decision');
   assert.match(row('w4').reason, /failed .*turn limit/);
   assert.equal(row('w5').attention, 'running');
-  assert.equal(row('w6').attention, 'done');
+  assert.deepEqual([row('w6').attention, row('w6').reason], ['idle', 'Not built yet'], 'a spike answers the ticket, it does not finish it');
   assert.equal(row('w7').attention, 'idle');
 });
 test('a running run outranks pending drafts, so the row is not shown as waiting on you mid-run', () => {

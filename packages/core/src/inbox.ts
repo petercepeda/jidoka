@@ -37,18 +37,20 @@ export interface InboxRow {
 
 export interface InboxInput { workItems: WorkItem[]; runs: Run[]; drafts: Draft[]; /** The last look at each pull request. */ prs?: PrWatch[] }
 
+const PROPOSING: readonly RunKind[] = ['refine', 'decompose', 'spike'];
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
 function decide(item: WorkItem, all: Run[], drafts: Draft[], pr: PrWatch | undefined): { attention: Attention; reason: string } {
   const pending = drafts.length;
-  // Better text for a ticket, or a way to split it, is not work on it, so a run that proposed one leaves the ticket where it was.
-  const runs = all.filter((r) => (r.kind !== 'refine' && r.kind !== 'decompose') || r.status !== 'complete');
+  // Better text for a ticket, a way to split it or an answer about it is not work on it, so such a run leaves the ticket where it was.
+  const runs = all.filter((r) => !PROPOSING.includes(r.kind) || r.status !== 'complete');
   const newest = runs[runs.length - 1];
   if (runs.some((r) => r.status === 'running')) return { attention: 'running', reason: 'A run is working now' };
   // Over, whatever is left lying about it.
   if (pr?.state === 'merged') return { attention: 'done', reason: 'Merged' };
   if (pr?.state === 'closed') return { attention: 'done', reason: 'The pull request was closed without merging' };
   if (pending > 0 && drafts.every((d) => d.kind === 'ticket_text')) return { attention: 'needs_decision', reason: 'Proposed ticket text is ready to read' };
+  if (pending > 0 && drafts.every((d) => d.kind === 'note')) return { attention: 'needs_decision', reason: 'Findings are ready to read' };
   if (pending > 0 && drafts.every((d) => d.kind === 'subtasks')) return { attention: 'needs_decision', reason: 'A proposed split is ready to read' };
   if (pending > 0) return { attention: 'needs_decision', reason: `${plural(pending, 'draft')} waiting for you` };
   if (item.planState === 'awaiting_approval') return { attention: 'needs_decision', reason: 'Plan is waiting for your approval' };
@@ -60,7 +62,7 @@ function decide(item: WorkItem, all: Run[], drafts: Draft[], pr: PrWatch | undef
   const needs = pr ? prNeeds(pr) : [];
   if (needs.length) return { attention: 'needs_decision', reason: needs.join(' · ') };
   if (newest?.status === 'stopped') return { attention: 'idle', reason: 'You stopped the last run' };
-  if (!newest) return { attention: 'idle', reason: !all.length ? 'No runs yet' : all.some((r) => r.kind === 'decompose') ? 'Not built yet' : 'Refined, not built yet' };
+  if (!newest) return { attention: 'idle', reason: !all.length ? 'No runs yet' : all.every((r) => r.kind === 'refine') ? 'Refined, not built yet' : 'Not built yet' };
   return { attention: 'done', reason: 'Nothing waiting' };
 }
 

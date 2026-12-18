@@ -15,7 +15,7 @@ export interface PromptThread { id: string; path?: string; line?: number; outdat
 
 export type PromptInput =
   | ({ kind: 'implement'; ticket: TicketText; mode: 'auto' | 'plan'; planState: PlanState; answers?: Answer[]; /** The plan the person approved, with any note they added. */ plan?: BuildPlan; /** Set when this run picks up an unfinished build, with the last thing that build said, if anything. */ continuing?: { lastMessage?: string }; /** The branch this run works on; the app pushes it, the run never does. */ branch?: string } & Base)
-  | ({ kind: 'spike'; ticket: TicketText; priorFindings?: string; followUp?: string } & Base)
+  | ({ kind: 'spike'; ticket: TicketText; priorFindings?: string; followUp?: string; decisions?: Answer[] } & Base)
   | ({ kind: 'refine'; ticket: TicketText; /** What the readiness checks found missing. */ gaps?: string[]; priorProposal?: string; decisions?: Answer[]; /** What the person wants changed about the previous proposal. */ note?: string } & Base)
   | ({ kind: 'decompose'; ticket: TicketText; /** Titles of the smaller tickets it already has. */ existing?: string[]; priorProposal?: string; decisions?: Answer[]; /** What the person wants changed about the previous split. */ note?: string } & Base)
   | ({ kind: 'review'; prUrl: string; ticket?: TicketText; risk: RiskGrade; /** Every changed path, counted by software: the run must read each one. */ files?: string[]; disclosure?: string } & Base)
@@ -112,7 +112,10 @@ export function buildPrompt(i: PromptInput): string {
         PROSE_CHECKOUT(i.baseBranch),
         'Deliver text in this order, about 700 words overall: (1) a plain-language recommendation for whoever decides, about 150 words, with no code names; (2) the evidence, with files and line numbers, for whoever acts; (3) an explicit statement of what this did NOT establish, required even when the answer is clear. If the work is more than one piece, end with a recommended split.',
         'Also judge the ticket: say where it asks for more than the goal needs, or prescribes a mechanism where only the outcome matters, and say whether that comes from the code or from general practice. Before settling, look for what has already been tried or decided, and name any decision your answer goes against.',
-        i.priorFindings && `Previous findings, word for word:\n<previous>\n${i.priorFindings}\n</previous>\nThis session has no memory. Reply with a COMPLETE revised version that replaces the old text, not a reply to it.${i.followUp ? `\nThe person asks: ${i.followUp}` : ''}`,
+        'Write it so it can be posted as a comment on the ticket as it is: markdown, no HTML, and nobody mentioned with an at-sign.',
+        i.priorFindings && `Previous findings, word for word:\n<previous>\n${i.priorFindings.split('</previous').join('<\\/previous')}\n</previous>\nThis session has no memory. Reply with a COMPLETE revised version that replaces the old text, not a reply to it.`,
+        answers(i.decisions),
+        i.followUp && `The person asks: ${i.followUp}`,
         NO_TRACKER_WRITES,
         QUESTIONS_BLOCK,
       );

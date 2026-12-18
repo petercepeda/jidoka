@@ -29,4 +29,5 @@ export * from './check-fixes.js';
 export * from './pr-watch.js';
 export * from './refinement.js';
 export * from './split.js';
+export * from './spike.js';
 export * from './ticket-write.js';

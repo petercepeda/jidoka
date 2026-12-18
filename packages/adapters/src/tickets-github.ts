@@ -80,6 +80,14 @@ export class GitHubIssues implements TicketProvider {
     return r.code === 0 ? { ok: true } : this.fail(r.stderr);
   }
 
+  async hasComment(key: string, markdown: string): Promise<boolean> {
+    const k = split(key);
+    if (!k) throw new Error(`Unrecognised issue ${key}.`);
+    const r = await this.gh(['issue', 'view', String(k.number), '--repo', k.repo, '--json', 'comments']);
+    if (r.code !== 0) throw new Error(r.stderr.trim().slice(0, 300) || 'gh failed');
+    return ((JSON.parse(r.stdout) as { comments?: { body?: string }[] }).comments ?? []).some((c) => sameText(c.body ?? '', markdown));
+  }
+
   asStored(_key: string, markdown: string): string { return stripProposalHeadings(markdown); }
 
   /** Keeps what it overwrites (H2): the old text moves under "Original description". */

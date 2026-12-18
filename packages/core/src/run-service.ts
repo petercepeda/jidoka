@@ -16,6 +16,7 @@ import { failureExcerpt, parseFixes, serializeFixes } from './check-fixes.js';
 import { parsePlan, readPlan, serializePlan, type BuildPlan } from './plan.js';
 import { parseReplies, serializeReplies, type ReplyDraftContent } from './replies.js';
 import { parseSplit, splitForRun, splitView } from './split.js';
+import { findingsForRun, findingsView, parseFindings } from './spike.js';
 import { parseRefinement, refinementView, refinementWithSources, serializeRefinement, type Decision } from './refinement.js';
 import { parseResolution, serializeResolution } from './resolution.js';
 
@@ -73,6 +74,8 @@ export type StartResult = { ok: true; runId: string; workItemId: string; notes: 
 
 /** Every choice made so far. A question decided again takes the new answer. */
 const decided = (before: Decision[] = [], now: Decision[] = []): Decision[] => [...new Map([...before, ...now].map((x) => [x.question, x.choice]))].map(([question, choice]) => ({ question, choice }));
+
+const WORDS = { refine: { verb: 'refine', doing: 'refined', brief: 'Refine' }, decompose: { verb: 'split', doing: 'split', brief: 'Split' }, spike: { verb: 'look into', doing: 'looked into', brief: 'Spike' } } as const;
 
 const GITHUB = 'github';
 const JIRA = 'jira';
@@ -564,20 +567,34 @@ export class RunService {
     });
   }
 
+  /**
+   * Reads the code and answers the question the ticket asks (F2). Changes nothing; the person decides whether the
+   * answer goes on the ticket. A follow-up starts from the last answer and replaces it (F4).
+   */
+  async startSpike(workItemId: string, opts: { repo?: string; decisions?: Decision[]; note?: string } = {}): Promise<StartResult> {
+    const prior = findingsView(this.d.store.draftsForWorkItem(workItemId))?.content;
+    const decisions = decided(prior?.decisions, opts.decisions);
+    const note = opts.note?.trim();
+    return this.startProposal(workItemId, 'spike', opts.repo, async (ticket) => ({
+      prompt: (baseBranch) => buildPrompt({ kind: 'spike', ticket, baseBranch, decisions, ...(prior ? { priorFindings: findingsForRun(prior) } : {}), ...(note ? { followUp: note } : {}) }),
+      file: (runId, message, at) => this.fileFindings(workItemId, runId, message, at, decisions, note),
+    }));
+  }
+
   /** A run that reads the code and leaves a proposal about a ticket for the person, changing nothing (F1). */
   private async startProposal(
-    workItemId: string, kind: 'refine' | 'decompose', chosenRepo: string | undefined,
+    workItemId: string, kind: 'refine' | 'decompose' | 'spike', chosenRepo: string | undefined,
     plan: (ticket: TicketText, tickets: TicketProvider) => Promise<{ prompt: (baseBranch: string) => string; file: (runId: string, message: string | undefined, at: string) => void } | { error: string }>,
   ): Promise<StartResult> {
     const { store, tickets } = this.d;
     const item = store.getWorkItem(workItemId);
-    if (!item?.ticket || !isIssueItem(item)) return { ok: false, error: `This work item has no issue or ticket to ${kind === 'refine' ? 'refine' : 'split'}.` };
+    if (!item?.ticket || !isIssueItem(item)) return { ok: false, error: `This work item has no issue or ticket to ${WORDS[kind].verb}.` };
     if (!tickets) return { ok: false, error: 'No ticket source is connected.' };
     const key = item.ticket.key;
     const repo = buildTarget(item.ticket)?.repo ?? chosenRepo;
     if (!repo) return { ok: false, error: `Choose the repository ${key} is about.` };
     if (store.runsForWorkItem(workItemId).some((r) => r.status === 'running')) return { ok: false, error: 'Another run is working on this item. Wait for it to finish.' };
-    if (!this.guard.tryAcquire(workItemId, kind)) return { ok: false, error: `This ticket is already being ${kind === 'refine' ? 'refined' : 'split'}.` };
+    if (!this.guard.tryAcquire(workItemId, kind)) return { ok: false, error: `This ticket is already being ${WORDS[kind].doing}.` };
     const fail = (error: string): StartResult => { this.guard.release(workItemId, kind); return { ok: false, error }; };
 
     const mode = resolvePermissionMode(this.d.wantedMode ?? 'bypassPermissions', this.d.allowedModes);
@@ -592,7 +609,7 @@ export class RunService {
     const runId = newId('run', this.now());
     const ws = await this.d.workspace.prepare({ runId, kind, repo });
     if (!ws.ok) return fail(ws.error);
-    store.insertRun({ id: runId, workItemId, kind, status: 'running', startedAt: this.now().toISOString(), repo, checkoutPath: ws.cwd, brief: `${kind === 'refine' ? 'Refine' : 'Split'} ${key}` });
+    store.insertRun({ id: runId, workItemId, kind, status: 'running', startedAt: this.now().toISOString(), repo, checkoutPath: ws.cwd, brief: `${WORDS[kind].brief} ${key}` });
     this.d.onChange?.();
 
     const handle = this.launch({ runId, workItemId, kind, prompt: work.prompt(ws.baseBranch ?? 'main'), cwd: ws.cwd, permissionMode: mode.mode, streamPath: this.d.streamPath(runId) });
@@ -618,6 +635,15 @@ export class RunService {
     if (!content) return;
     for (const d of store.draftsForWorkItem(workItemId)) if (d.kind === 'ticket_text' && d.status !== 'discarded') store.setDraftStatus(d.id, 'discarded');
     store.insertDraft({ id: newId('dr', this.now()), workItemId, runId, kind: 'ticket_text', body: serializeRefinement({ ...content, ...(description !== undefined ? { basedOn: { description } } : {}) }), status: 'draft', createdAt: at });
+  }
+
+  /** Files what a spike found, in place of the earlier findings. */
+  private fileFindings(workItemId: string, runId: string, message: string | undefined, at: string, decisions: Decision[], asked?: string): void {
+    const { store } = this.d;
+    const content = parseFindings(message, decisions, asked);
+    if (!content) return;
+    for (const d of store.draftsForWorkItem(workItemId)) if (d.kind === 'note' && d.status !== 'discarded') store.setDraftStatus(d.id, 'discarded');
+    store.insertDraft({ id: newId('dr', this.now()), workItemId, runId, kind: 'note', body: JSON.stringify(content), status: 'draft', createdAt: at });
   }
 
   /** Files the split a run ended with, in place of the earlier one. */
@@ -722,6 +748,7 @@ export class RunService {
       // No closing event and no live process: it died with the app.
       this.d.store.updateRun(run.id, Object.keys(patch).length ? patch : { status: 'failed', reason: 'crashed', finishedAt });
       if (run.kind === 'refine' && patch.status === 'complete') this.fileRefinement(run.workItemId, run.id, closingResult(events)?.text, finishedAt, refinementView(this.d.store.draftsForWorkItem(run.workItemId))?.content.decisions ?? []);
+      if (run.kind === 'spike' && patch.status === 'complete') this.fileFindings(run.workItemId, run.id, closingResult(events)?.text, finishedAt, findingsView(this.d.store.draftsForWorkItem(run.workItemId))?.content.decisions ?? []);
       if (run.kind === 'decompose' && patch.status === 'complete') this.fileSplit(run.workItemId, run.id, closingResult(events)?.text, finishedAt, splitView(this.d.store.draftsForWorkItem(run.workItemId))?.content.decisions ?? []);
       if (run.kind === 'implement' && patch.status === 'complete') this.stopForPlan(run.workItemId, run.id, closingResult(events)?.text, finishedAt);
       n++;
