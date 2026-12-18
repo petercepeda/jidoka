@@ -3,8 +3,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, refinementText, refinementView, previewTicketUpdate, updateTicket, createSplit, editPiece, previewSplit, splitView, editFindings, findingsText, findingsView, postComment, previewComment, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, gather, PrWatcher, runNotice, buildInbox, buildToContinue, isSampleOnly, normalizeSettings, githubHostOf, githubLinkHost, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Notice, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
-import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, handedOn, httpFetch, loginPath, readTail, spawnProcess, trackedFiles } from '@jidoka/adapters';
+import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, refinementText, refinementView, previewTicketUpdate, updateTicket, createSplit, editPiece, previewSplit, splitView, editFindings, findingsText, findingsView, postComment, previewComment, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, gather, PrWatcher, runNotice, buildInbox, buildToContinue, isSampleOnly, normalizeSettings, cloneRepo, githubHostOf, githubLinkHost, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Notice, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
+import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, handedOn, httpFetch, loginPath, findClones, readTail, spawnProcess, trackedFiles } from '@jidoka/adapters';
 import { IPC, type AddResult, type Candidate, type AuditView, type BacklogRow, type BacklogView, type BuildView, type CheckoutCandidate, type JiraTokenState, type RefineChanges, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
 
 // The installed app keeps its data where the one run from source does, so settings, history and the Jira token carry over.
@@ -565,7 +565,27 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle(IPC.checkPath, (_e, typed: string) => {
     const p = expandHome(String(typed), os.homedir());
-    return { exists: !!p && fs.existsSync(p), isGitRepo: !!p && fs.existsSync(path.join(p, '.git')) };
+    const isGitRepo = !!p && fs.existsSync(path.join(p, '.git'));
+    let repo: string | undefined;
+    try { if (isGitRepo) repo = cloneRepo(fs.readFileSync(path.join(p, '.git', 'config'), 'utf8'), getCtx().settings.githubHost); } catch { /* a worktree or an unreadable config names nothing */ }
+    return { exists: !!p && fs.existsSync(p), isGitRepo, ...(repo ? { repo } : {}) };
+  });
+  ipcMain.handle(IPC.findClones, async (_e, typedHost?: string) => {
+    const s = getCtx().settings, home = os.homedir();
+    const host = typeof typedHost === 'string' ? githubHostOf(typedHost) : s.githubHost;
+    if (host === null) return { host: typedHost, clones: [], complete: true, error: 'The GitHub host is the address alone, like github.example.com.' };
+    const r = await findClones({
+      roots: [home], join: path.join, ...(host ? { host } : {}),
+      // The app's own run checkouts are clones too, but never the one to work in.
+      skip: [s.workRoot ?? path.join(app.getPath('userData'), 'work')],
+      fs: {
+        folders: async (d) => { try { return (await fs.promises.readdir(d, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name); } catch { return []; } },
+        read: async (f) => { try { return await fs.promises.readFile(f, 'utf8'); } catch { return undefined; } },
+      },
+    });
+    // Saved with ~, as Settings keeps paths, so the file still works on another computer.
+    const tilde = (p: string) => (p.startsWith(home + path.sep) ? `~${p.slice(home.length)}` : p);
+    return { host: host ?? 'github.com', complete: r.complete, clones: r.clones.map((c) => ({ repo: c.repo, path: tilde(c.path) })) };
   });
   ipcMain.handle(IPC.testTool, async (_e, tool: 'claude' | 'gh', bin: string, typedHost?: string) => {
     const name = expandHome(bin.trim(), os.homedir()) || (tool === 'claude' ? getCtx().settings.claudePath : getCtx().settings.ghPath) || tool;

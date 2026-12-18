@@ -10,11 +10,12 @@ import { cn } from '@/lib/utils';
 import type { CheckoutCandidate, CleanupResult, JiraTokenState } from '../../shared/api';
 import { Button } from './ui/button';
 import { SignIn } from './sign-in';
+import { RepoFinder } from './repo-finder';
 import { Card, CardBody, CardHeader, CardTitle } from './ui/card';
 
 const input = 'h-9 w-full rounded-lg border border-border bg-muted/50 px-3 text-sm focus-visible:outline-2 focus-visible:outline-primary';
 /** `id` only ties a product to its repositories while either is being edited, so renaming one keeps the tie. */
-type Row = { id: number; repo: string; path: string; check?: { exists: boolean; isGitRepo: boolean } };
+type Row = { id: number; repo: string; path: string; check?: { exists: boolean; isGitRepo: boolean; repo?: string } };
 type ProductRow = { name: string; project: string; components: string; repoIds: number[] };
 /** The kinds of run the app can start today. */
 const MODEL_KINDS: RunKind[] = ['implement', 'refine', 'decompose', 'spike', 'review', 'address_comments', 'fix_checks', 'resolve_conflicts'];
@@ -205,7 +206,22 @@ export function SettingsView() {
   const set = (patch: Partial<Form>) => { setForm((f) => f && { ...f, ...patch }); setNote(undefined); };
   const setRow = (i: number, patch: Partial<Row>) => set({ rows: form.rows.map((r, j) => (j === i ? { ...r, ...patch } : r)) });
   const setProduct = (i: number, patch: Partial<ProductRow>) => set({ products: form.products.map((p, j) => (j === i ? { ...p, ...patch } : p)) });
-  const checkRow = async (i: number, path: string) => setRow(i, { path, check: path.trim() ? await api.checkPath(path.trim()) : undefined });
+  // A folder whose origin names the repository fills in the name, when none was typed.
+  const checkRow = async (i: number, path: string) => {
+    const check = path.trim() ? await api.checkPath(path.trim()) : undefined;
+    setForm((f) => f && { ...f, rows: f.rows.map((r, j) => (j === i ? { ...r, path, check, repo: r.repo.trim() || check?.repo || '' } : r)) });
+    setNote(undefined);
+  };
+  const addClones = async (clones: { repo: string; path: string }[]) => {
+    const checked = await Promise.all(clones.map(async (c) => ({ ...c, check: await api.checkPath(c.path) })));
+    setForm((f) => {
+      if (!f) return f;
+      const kept = f.rows.filter((r) => r.repo.trim() || r.path.trim()); // a blank row was only waiting to be filled
+      let id = Math.max(-1, ...f.rows.map((r) => r.id));
+      return { ...f, rows: [...kept, ...checked.map((c) => ({ id: ++id, ...c }))] };
+    });
+    setNote(undefined);
+  };
   const browse = async (i: number) => { const p = await api.pickFolder('Choose the local clone'); if (p) await checkRow(i, p); };
   const browseRoot = async () => { const p = await api.pickFolder('Choose where run checkouts are kept'); if (p) set({ workRoot: p }); };
   const test = async (tool: 'claude' | 'gh', bin: string) => {
@@ -262,6 +278,7 @@ export function SettingsView() {
         <CardHeader><CardTitle>Repositories</CardTitle></CardHeader>
         <CardBody className="flex flex-col gap-3">
           <p className="text-sm text-muted-foreground">Jidoka reads and reviews code in your own local clones. It never clones anything for you.</p>
+          <RepoFinder host={form.githubHost} added={form.rows} auto={saved.rows.length === 0} onAdd={(c) => void addClones(c)} />
           {form.rows.length === 0 && <p className="text-sm text-muted-foreground">No repositories yet.</p>}
           {form.rows.map((r, i) => (
             <div key={r.id} className="flex flex-col gap-1.5">

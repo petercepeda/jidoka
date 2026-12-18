@@ -46,6 +46,7 @@ const api: JidokaApi = {
   saveSettings: (s, jiraToken) => ipcRenderer.invoke(IPC.saveSettings, s, jiraToken),
   pickFolder: (title) => ipcRenderer.invoke(IPC.pickFolder, title),
   checkPath: (p) => ipcRenderer.invoke(IPC.checkPath, p),
+  findClones: (host) => ipcRenderer.invoke(IPC.findClones, host),
   testTool: (tool, bin, host) => ipcRenderer.invoke(IPC.testTool, tool, bin, host),
   testJira: (jira, token) => ipcRenderer.invoke(IPC.testJira, jira, token),
   signIn: (bin) => ipcRenderer.invoke(IPC.signIn, bin),
