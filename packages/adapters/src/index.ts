@@ -12,3 +12,4 @@ export * from './read-tail.js';
 export * from './token-store.js';
 export * from './http.js';
 export * from './login-path.js';
+export * from './clone-finder.js';
