@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, refinementText, refinementView, previewTicketUpdate, updateTicket, createSplit, editPiece, previewSplit, splitView, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, gather, PrWatcher, runNotice, buildInbox, buildToContinue, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Notice, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
+import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, refinementText, refinementView, previewTicketUpdate, updateTicket, createSplit, editPiece, previewSplit, splitView, editFindings, findingsText, findingsView, postComment, previewComment, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, gather, PrWatcher, runNotice, buildInbox, buildToContinue, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Notice, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
 import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, handedOn, httpFetch, readTail, spawnProcess, trackedFiles } from '@jidoka/adapters';
 import { IPC, type AddResult, type Candidate, type AuditView, type BacklogRow, type BacklogView, type BuildView, type CheckoutCandidate, type JiraTokenState, type RefineChanges, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
 
@@ -222,17 +222,18 @@ async function workItem(id: string): Promise<WorkItemView | undefined> {
   const unfinished = buildToContinue(st.runsForWorkItem(id));
   const live = st.runsForWorkItem(id).filter((r) => r.status === 'running').pop();
   const ticket = item?.ticket && isIssueItem(item) ? await ticketView(item.ticket.key) : undefined;
-  const lastRepo = st.runsForWorkItem(id).filter((r) => ['implement', 'refine', 'decompose'].includes(r.kind) && r.repo).pop()?.repo;
+  const lastRepo = st.runsForWorkItem(id).filter((r) => ['implement', 'refine', 'decompose', 'spike'].includes(r.kind) && r.repo).pop()?.repo;
   const buildRepos = item?.ticket?.provider === 'jira' ? { options: (ticket?.product?.repos.length ? [...ticket.product.repos] : Object.keys(getCtx().settings.repos)).sort(), ...(lastRepo ? { last: lastRepo } : {}) } : undefined;
   const proposal = refinementView(st.draftsForWorkItem(id));
   // Scored the same way as the ticket itself, so "better" is counted and not claimed (E1).
   const source = proposal && item?.ticket ? ticketCache.get(item.ticket.key)?.ticket : undefined;
   const readiness = proposal && source ? (await scoreTicket({ ...source, title: proposal.content.title ?? source.title, description: refinementText(proposal.content) }, repoFiles)).audit.readiness : undefined;
-  const proposalNote = (kind: 'refine' | 'decompose', name: string) => {
+  const proposalNote = (kind: 'refine' | 'decompose' | 'spike', name: string, nothing = 'proposing anything') => {
     const last = st.runsForWorkItem(id).filter((r) => r.kind === kind).pop();
-    return last?.status === 'failed' ? last.findings?.trim() || `The ${name} did not finish.` : last?.status === 'complete' && !last.findings?.trim() ? `The ${name} ended without proposing anything.` : undefined;
+    return last?.status === 'failed' ? last.findings?.trim() || `The ${name} did not finish.` : last?.status === 'complete' && !last.findings?.trim() ? `The ${name} ended without ${nothing}.` : undefined;
   };
-  const refineNote = proposalNote('refine', 'refinement'), splitNote = proposalNote('decompose', 'split');
+  const refineNote = proposalNote('refine', 'refinement'), splitNote = proposalNote('decompose', 'split'), spikeNote = proposalNote('spike', 'spike', 'saying anything');
+  const findings = findingsView(st.draftsForWorkItem(id));
   const split = splitView(st.draftsForWorkItem(id));
   const pr = getCtx().service.prRef(id);
   const lastAddress = st.runsForWorkItem(id).filter((r) => r.kind === 'address_comments').pop();
@@ -249,7 +250,7 @@ async function workItem(id: string): Promise<WorkItemView | undefined> {
   const fixNote = lastFix && lastFix.status !== 'running' && lastFix.status !== 'stopped' && !fixes
     ? (lastFix.status === 'complete' ? lastFix.findings?.trim() : `The run ${lastFix.status}${lastFix.findings?.trim() ? `: ${lastFix.findings.trim()}` : '.'}`) || undefined
     : undefined;
-  return { row, reviews: reviewDraftViews(st.draftsForWorkItem(id)), replies: replyDraftViews(st.draftsForWorkItem(id)), builds, history: runHistory(st.runsForWorkItem(id)), canContinue: !!unfinished && fs.existsSync(unfinished.checkoutPath), ...(planned ? { plan: { ...planned.plan, waiting: item!.planState === 'awaiting_approval' } } : {}), ...(proposal ? { refinement: { ...proposal, ...(readiness ? { readiness } : {}) } } : {}), ...(refineNote ? { refineNote } : {}), ...(split ? { split } : {}), ...(splitNote ? { splitNote } : {}), ...(pr ? { prUrl: pr.url } : {}), ...(addressNote ? { addressNote } : {}), ...(resolution && lastResolve?.finishedAt ? { resolution: { at: lastResolve.finishedAt, result: resolution } } : {}), ...(resolveNote ? { resolveNote } : {}), ...(fixes && lastFix?.finishedAt ? { fixes: { at: lastFix.finishedAt, result: fixes } } : {}), ...(fixNote ? { fixNote } : {}), ...(live ? { active: { runId: live.id, kind: live.kind, startedAt: live.startedAt } } : {}), ...(ticket ? { ticket } : {}), ...(buildRepos ? { buildRepos } : {}) };
+  return { row, reviews: reviewDraftViews(st.draftsForWorkItem(id)), replies: replyDraftViews(st.draftsForWorkItem(id)), builds, history: runHistory(st.runsForWorkItem(id)), canContinue: !!unfinished && fs.existsSync(unfinished.checkoutPath), ...(planned ? { plan: { ...planned.plan, waiting: item!.planState === 'awaiting_approval' } } : {}), ...(proposal ? { refinement: { ...proposal, ...(readiness ? { readiness } : {}) } } : {}), ...(refineNote ? { refineNote } : {}), ...(split ? { split } : {}), ...(splitNote ? { splitNote } : {}), ...(findings ? { findings } : {}), ...(spikeNote ? { spikeNote } : {}), ...(pr ? { prUrl: pr.url } : {}), ...(addressNote ? { addressNote } : {}), ...(resolution && lastResolve?.finishedAt ? { resolution: { at: lastResolve.finishedAt, result: resolution } } : {}), ...(resolveNote ? { resolveNote } : {}), ...(fixes && lastFix?.finishedAt ? { fixes: { at: lastFix.finishedAt, result: fixes } } : {}), ...(fixNote ? { fixNote } : {}), ...(live ? { active: { runId: live.id, kind: live.kind, startedAt: live.startedAt } } : {}), ...(ticket ? { ticket } : {}), ...(buildRepos ? { buildRepos } : {}) };
 }
 
 /**
@@ -380,6 +381,27 @@ app.whenReady().then(() => {
     const gaps = key ? (await ticketView(key)).audit?.asks.map((a) => `${a.title}. ${a.asks}`) : undefined;
     const r = await getCtx().service.startRefine(String(workItemId), { ...input, ...(gaps ? { gaps } : {}) });
     return r.ok ? { ok: true, notes: r.notes } : { ok: false, error: r.error };
+  });
+  ipcMain.handle(IPC.startSpike, async (_e, workItemId: string, chosen?: string, changes?: RefineChanges) => {
+    const input = proposalInput(chosen, changes);
+    if ('error' in input) return { ok: false, error: input.error };
+    const r = await getCtx().service.startSpike(String(workItemId), input);
+    return r.ok ? { ok: true, notes: r.notes } : { ok: false, error: r.error };
+  });
+  ipcMain.handle(IPC.editFindings, (_e, draftId: string, text: string) => { const r = editFindings(ticketWrites(), String(draftId), String(text ?? '')); changed(); return r; });
+  ipcMain.handle(IPC.previewComment, async (_e, draftId: string) => {
+    const p = await previewComment(ticketWrites(), String(draftId));
+    if (!p.ok && p.already) changed();
+    return p;
+  });
+  ipcMain.handle(IPC.postComment, async (_e, draftId: string) => { const r = await postComment(ticketWrites(), String(draftId)); changed(); return r; });
+  ipcMain.handle(IPC.copyFindings, async (_e, draftId: string) => {
+    const st = getStore();
+    const found = st.listWorkItems().map((w) => findingsView(st.draftsForWorkItem(w.id))).find((v) => v?.id === draftId);
+    if (!found) throw new Error('These findings are no longer open.');
+    await clipboard.writeText(findingsText(found.content));
+    st.setDraftStatus(found.id, 'submitted');
+    changed();
   });
   ipcMain.handle(IPC.startSplit, async (_e, workItemId: string, chosen?: string, changes?: RefineChanges) => {
     const input = proposalInput(chosen, changes);

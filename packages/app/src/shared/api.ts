@@ -7,7 +7,8 @@ import type { Resolution } from '@jidoka/core/resolution';
 import type { FixReport } from '@jidoka/core/check-fixes';
 import type { CheckSummary, TicketUpdatePreview, TicketUpdateResult } from '@jidoka/core';
 import type { SplitPreview, SplitResult, SplitView } from '@jidoka/core/split';
-export type { SplitPreview, TicketUpdatePreview };
+import type { CommentPreview, CommentResult, FindingsView } from '@jidoka/core/spike';
+export type { CommentPreview, SplitPreview, TicketUpdatePreview };
 import type { HistoryRow } from '@jidoka/core/history';
 import type { BuildPlan } from '@jidoka/core/plan';
 import type { Decision, RefinementView } from '@jidoka/core/refinement';
@@ -47,6 +48,10 @@ export interface WorkItemView {
   refinement?: RefinementView & { readiness?: AuditView['readiness'] };
   /** How the last refinement ended, when it proposed nothing. */
   refineNote?: string;
+  /** What the last spike found. */
+  findings?: FindingsView;
+  /** How the last spike ended, when it said nothing. */
+  spikeNote?: string;
   /** The newest proposal for cutting the ticket into smaller ones. */
   split?: SplitView;
   /** How the last split ended, when it proposed nothing. */
@@ -130,6 +135,16 @@ export interface JidokaApi {
   updateTicket(draftId: string): Promise<TicketUpdateResult>;
   /** Puts the proposed text on the clipboard, after which it no longer waits for the person. */
   copyRefinement(draftId: string): Promise<void>;
+  /** Reads the code and answers what the ticket asks, or the person's follow-up. Changes nothing. */
+  startSpike(workItemId: string, repo?: string, changes?: RefineChanges): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
+  /** Changes the findings before they are posted. */
+  editFindings(draftId: string, text: string): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Says exactly what posting the findings would add to the ticket. Posts nothing. */
+  previewComment(draftId: string): Promise<CommentPreview>;
+  /** Posts the findings as a comment. Called only from the confirmation that showed the preview. */
+  postComment(draftId: string): Promise<CommentResult>;
+  /** Puts the findings on the clipboard, after which they no longer wait for the person. */
+  copyFindings(draftId: string): Promise<void>;
   /** Reads the code and proposes smaller tickets to cut this one into. Creates none of them. */
   startSplit(workItemId: string, repo?: string, changes?: RefineChanges): Promise<{ ok: true; notes: string[] } | { ok: false; error: string }>;
   /** Changes one proposed ticket before it is created. `index` is its place in the split. */
@@ -187,4 +202,4 @@ export interface JidokaApi {
   onChange(cb: () => void): () => void;
 }
 
-export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', listBacklog: 'jidoka:list-backlog', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', continueBuild: 'jidoka:continue-build', startRefine: 'jidoka:start-refine', copyRefinement: 'jidoka:copy-refinement', previewTicketUpdate: 'jidoka:preview-ticket-update', updateTicket: 'jidoka:update-ticket', startSplit: 'jidoka:start-split', editPiece: 'jidoka:edit-piece', previewSplit: 'jidoka:preview-split', createSplit: 'jidoka:create-split', approvePlan: 'jidoka:approve-plan', dismissPlan: 'jidoka:dismiss-plan', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', prStatus: 'jidoka:pr-status', resolveConflicts: 'jidoka:resolve-conflicts', prChecks: 'jidoka:pr-checks', fixChecks: 'jidoka:fix-checks', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', openRun: 'jidoka:open-run', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', testJira: 'jidoka:test-jira', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', openItem: 'jidoka:open-item', watchError: 'jidoka:watch-error', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;
+export const IPC = { inbox: 'jidoka:inbox', sample: 'jidoka:sample', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', reset: 'jidoka:reset-sample', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', listBacklog: 'jidoka:list-backlog', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', continueBuild: 'jidoka:continue-build', startRefine: 'jidoka:start-refine', copyRefinement: 'jidoka:copy-refinement', previewTicketUpdate: 'jidoka:preview-ticket-update', updateTicket: 'jidoka:update-ticket', startSplit: 'jidoka:start-split', startSpike: 'jidoka:start-spike', editFindings: 'jidoka:edit-findings', previewComment: 'jidoka:preview-comment', postComment: 'jidoka:post-comment', copyFindings: 'jidoka:copy-findings', editPiece: 'jidoka:edit-piece', previewSplit: 'jidoka:preview-split', createSplit: 'jidoka:create-split', approvePlan: 'jidoka:approve-plan', dismissPlan: 'jidoka:dismiss-plan', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', prStatus: 'jidoka:pr-status', resolveConflicts: 'jidoka:resolve-conflicts', prChecks: 'jidoka:pr-checks', fixChecks: 'jidoka:fix-checks', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', openRun: 'jidoka:open-run', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', testJira: 'jidoka:test-jira', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', openItem: 'jidoka:open-item', watchError: 'jidoka:watch-error', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;

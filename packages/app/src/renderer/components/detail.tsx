@@ -45,7 +45,7 @@ export function Detail({ row }: { row: InboxRow }) {
   // A dot means Jidoka is waiting on you. Counts are counted, not guessed.
   const failedBuild = view?.builds[0]?.status === 'failed' || (!!view?.builds[0]?.note && !view.builds[0].prUrl && view.builds[0].status === 'complete');
   const tabs: { id: Tab; label: string; dot?: boolean; count?: number }[] = [
-    { id: 'overview', label: 'Overview', dot: failedBuild || conflicting || checksFailing || (!!view?.refinement && !view.refinement.taken) || (!!view?.split && !view.split.taken) },
+    { id: 'overview', label: 'Overview', dot: failedBuild || conflicting || checksFailing || (!!view?.refinement && !view.refinement.taken) || (!!view?.split && !view.split.taken) || (!!view?.findings && !view.findings.taken) },
     ...(showReview ? [{ id: 'review' as const, label: 'Review', dot: !!view?.reviews.some((r) => r.status === 'draft') }] : []),
     ...(view?.prUrl ? [{ id: 'comments' as const, label: 'Comments', dot: !!view.replies.some((r) => r.status === 'draft') || !!view.addressNote, ...(openThreads !== undefined ? { count: openThreads } : {}) }] : []),
     { id: 'history', label: 'History', dot: !!view?.history.some((r) => r.unopenedFailure) },
