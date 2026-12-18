@@ -292,7 +292,7 @@ export function SettingsView() {
       <Card>
         <CardHeader><CardTitle>Jira</CardTitle></CardHeader>
         <CardBody className="flex flex-col gap-4">
-          <p className="text-sm text-muted-foreground">Optional. Read tickets from Jira Cloud next to your GitHub issues. Jidoka only reads them. Clear every field and save to disconnect.</p>
+          <p className="text-sm text-muted-foreground">Optional. Read tickets from Jira Cloud next to your GitHub issues. Jidoka changes a ticket only when you confirm it. Clear every field and save to disconnect.</p>
           <Field label="Site">
             <input className={input} value={form.jiraUrl} placeholder="https://example.atlassian.net" onChange={(e) => set({ jiraUrl: e.target.value })} />
           </Field>
