@@ -120,7 +120,7 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
               <PlanApproval key={view.row.id} plan={view.plan} busy={busy} onApprove={(note) => void act(() => api.approvePlan(view.row.id, note))} onDismiss={() => void api.dismissPlan(view.row.id).then(refresh)} />
             ) : opened?.prUrl ? (
               <>
-                <p className="text-sm">A draft pull request is open: <Link href={opened.prUrl}>{opened.prUrl.replace('https://github.com/', '')}</Link></p>
+                <p className="text-sm">A draft pull request is open: <Link href={opened.prUrl}>{opened.prUrl.replace(/^https:\/\/[^/]+\//, '')}</Link></p>
                 <div><Button variant="primary" size="sm" disabled={busy || !!active} onClick={() => void act(() => api.reviewPullRequest(view.row.id, opened.prUrl!))}><GitPullRequest className="size-4" /> {view.reviews.length ? 'Review again' : 'Review this pull request'}</Button></div>
               </>
             ) : (

@@ -63,6 +63,8 @@ export interface RunServiceDeps {
   /** Called with a reply draft's id once it is filed, so replies can go into the person's pending review without another click. */
   onReplyDraft?: (draftId: string) => Promise<unknown>;
   disclosure?: string;
+  /** GitHub Enterprise host; github.com when absent. */
+  githubHost?: string;
   now?: () => Date;
   /** Called once when a run is over and everything after it (pushing, opening the pull request, filing a draft) is done. */
   onRunEnd?: (run: Run) => void;
@@ -80,20 +82,28 @@ const WORDS = { refine: { verb: 'refine', doing: 'refined', brief: 'Refine' }, d
 const GITHUB = 'github';
 const JIRA = 'jira';
 
-/** Accepts a pull request URL or "owner/repo#number". Anything else is not a pull request reference. */
-export function parsePullRequestRef(text: string): PullRequestRef | undefined {
+const GITHUB_COM = 'github.com';
+const onHost = (host: string, kind: 'pull' | 'issues') =>
+  new RegExp(`^https://${host.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/([\\w.-]+/[\\w.-]+)/${kind}/(\\d+)(?:[/?#].*)?$`, 'i');
+
+/**
+ * Accepts a pull request URL on the person's GitHub, or "owner/repo#number". Anything else is not a pull request reference:
+ * "owner/repo" means the same on every GitHub, so a link to another one would be read against the wrong site.
+ */
+export function parsePullRequestRef(text: string, host = GITHUB_COM): PullRequestRef | undefined {
   const t = text.trim();
-  const url = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)(?:[/?#].*)?$/.exec(t);
-  const short = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(t);
-  const m = url ?? short;
-  return m ? { repo: m[1]!, number: Number(m[2]), url: `https://github.com/${m[1]}/pull/${m[2]}` } : undefined;
+  const m = onHost(host, 'pull').exec(t) ?? /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(t);
+  return m ? { repo: m[1]!, number: Number(m[2]), url: `https://${host}/${m[1]}/pull/${m[2]}` } : undefined;
 }
 export interface IssueRef { repo: string; number: number; url: string }
-/** Accepts an issue URL only: "owner/repo#12" is ambiguous with a pull request. */
-export function parseIssueRef(text: string): IssueRef | undefined {
-  const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)(?:[/?#].*)?$/.exec(text.trim());
-  return m ? { repo: m[1]!, number: Number(m[2]), url: `https://github.com/${m[1]}/issues/${m[2]}` } : undefined;
+/** Accepts an issue URL on the person's GitHub only: "owner/repo#12" is ambiguous with a pull request. */
+export function parseIssueRef(text: string, host = GITHUB_COM): IssueRef | undefined {
+  const m = onHost(host, 'issues').exec(text.trim());
+  return m ? { repo: m[1]!, number: Number(m[2]), url: `https://${host}/${m[1]}/issues/${m[2]}` } : undefined;
 }
+/** The site a GitHub-shaped link points at, so a link to another GitHub can be refused by name instead of not understood. */
+export const githubLinkHost = (text: string): string | undefined =>
+  /^https:\/\/([^/\s]+)\/[\w.-]+\/[\w.-]+\/(?:pull|issues)\/\d+(?:[/?#].*)?$/i.exec(text.trim())?.[1]?.toLowerCase();
 export const issueKey = (r: Pick<IssueRef, 'repo' | 'number'>) => `${r.repo}#${r.number}`;
 /** A work item that came from an issue or a Jira ticket, as opposed to one made by reviewing a pull request. */
 export const isIssueItem = (w: Pick<WorkItem, 'ticket'>) => w.ticket?.provider === JIRA || !!w.ticket?.url?.includes('/issues/');
@@ -220,9 +230,10 @@ export class RunService {
     const { store } = this.d;
     const item = store.getWorkItem(workItemId);
     if (!item) return undefined;
-    if (item.ticket && !isIssueItem(item)) return parsePullRequestRef(item.ticket.url ?? item.ticket.key);
+    const host = this.d.githubHost ?? GITHUB_COM;
+    if (item.ticket && !isIssueItem(item)) return parsePullRequestRef(item.ticket.url ?? item.ticket.key, host);
     const run = [...store.runsForWorkItem(workItemId)].reverse().find((r) => r.prUrl);
-    return run?.prUrl ? parsePullRequestRef(run.prUrl) : undefined;
+    return run?.prUrl ? parsePullRequestRef(run.prUrl, host) : undefined;
   }
 
   /**

@@ -65,7 +65,7 @@ export function HistoryPanel({ runs, onOpened }: { runs: HistoryRow[]; onOpened:
                   {r.unopenedFailure && <span role="img" aria-label="not opened yet" className="size-2 shrink-0 rounded-full bg-primary" />}
                   <span title={new Date(r.startedAt).toLocaleString()} className="w-full pl-6.5 text-xs tabular-nums lg:ml-auto lg:w-auto lg:pl-0 text-muted-foreground">{facts.join(' · ')}</span>
                 </button>
-                {r.prUrl ? <span className="shrink-0 pl-6.5 text-xs lg:pl-0"><Link href={r.prUrl}>{r.prUrl.replace(/^https:\/\/github\.com\/(.+)\/pull\/(\d+)$/, '$1#$2')}</Link></span>
+                {r.prUrl ? <span className="shrink-0 pl-6.5 text-xs lg:pl-0"><Link href={r.prUrl}>{r.prUrl.replace(/^https:\/\/[^/]+\/(.+)\/pull\/(\d+)$/, '$1#$2')}</Link></span>
                   : r.branch && <span title={r.branch} className="truncate pl-6.5 font-mono lg:max-w-48 lg:pl-0 text-xs text-muted-foreground">{r.branch}</span>}
               </div>
               {isOpen && <RunLog run={r} onOpened={onOpened} />}

@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, refinementText, refinementView, previewTicketUpdate, updateTicket, createSplit, editPiece, previewSplit, splitView, editFindings, findingsText, findingsView, postComment, previewComment, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, gather, PrWatcher, runNotice, buildInbox, buildToContinue, isSampleOnly, normalizeSettings, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Notice, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
+import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, refinementText, refinementView, previewTicketUpdate, updateTicket, createSplit, editPiece, previewSplit, splitView, editFindings, findingsText, findingsView, postComment, previewComment, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, gather, PrWatcher, runNotice, buildInbox, buildToContinue, isSampleOnly, normalizeSettings, githubHostOf, githubLinkHost, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Notice, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
 import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, handedOn, httpFetch, loginPath, readTail, spawnProcess, trackedFiles } from '@jidoka/adapters';
 import { IPC, type AddResult, type Candidate, type AuditView, type BacklogRow, type BacklogView, type BuildView, type CheckoutCandidate, type JiraTokenState, type RefineChanges, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
 
@@ -111,6 +111,8 @@ function getCtx(): Ctx {
   if (ctx && (!dirty || ctx.service.busy())) return ctx;
   const settings = expandPaths(loadSettings().settings, os.homedir());
   const userData = app.getPath('userData');
+  // gh and the agent both read GH_HOST, so this one setting points every GitHub call at the company's own GitHub.
+  if (settings.githubHost) process.env.GH_HOST = settings.githubHost; else delete process.env.GH_HOST;
   // gh is a real program on Windows, so it needs no shell; only a .cmd or .bat shim does.
   const gh = execCommand(settings.ghPath ?? 'gh', 30_000, { shell: isWin && /\.(cmd|bat)$/i.test(settings.ghPath ?? '') });
   const forge = new GitHubForge(gh);
@@ -129,6 +131,7 @@ function getCtx(): Ctx {
     // Replies to the threads the person chose are posted as soon as the run files them.
     onReplyDraft: (draftId) => autoSendReplies({ store: getStore(), forge, ...(settings.disclosure ? { disclosure: settings.disclosure } : {}) }, draftId),
     ...(settings.disclosure ? { disclosure: settings.disclosure } : {}),
+    ...(settings.githubHost ? { githubHost: settings.githubHost } : {}),
     onChange: changed,
     onRunEnd: (run) => {
       const item = getStore().getWorkItem(run.workItemId);
@@ -284,8 +287,13 @@ async function testClaude(name: string): Promise<{ ok: boolean; detail: string }
 }
 
 /** One place turns an issue or ticket address into a work item and a pull request address into a review. */
+const githubHost = () => getCtx().settings.githubHost ?? 'github.com';
+
 async function addByText(text: string): Promise<AddResult> {
-  const issue = parseIssueRef(text);
+  const host = githubHost(), linkHost = githubLinkHost(text);
+  // "owner/repo" means the same on every GitHub, so a link to another one would be read against the wrong site.
+  if (linkHost && linkHost !== host) return { ok: false, error: `That link is on ${linkHost}, but Settings has ${host}. Change the GitHub host in Settings to use it.` };
+  const issue = parseIssueRef(text, host);
   const page = parseJiraUrl(text);
   const site = getCtx().settings.jira?.baseUrl;
   // Keys repeat between sites, so the same key on another site would be a different ticket.
@@ -297,7 +305,7 @@ async function addByText(text: string): Promise<AddResult> {
     for (const w of BrowserWindow.getAllWindows()) w.webContents.send(IPC.changed);
     return { ok: true, kind: 'issue', workItemId: r.workItemId, notes: r.existed ? ['That ticket was already in your inbox.'] : [] };
   }
-  const ref = parsePullRequestRef(text);
+  const ref = parsePullRequestRef(text, host);
   if (!ref) return { ok: false, error: 'Paste a GitHub issue URL, a Jira key or URL, a pull request URL, or owner/repo#number for a pull request.' };
   const r = await getCtx().service.startReview(ref);
   return r.ok ? { ok: true, kind: 'review', workItemId: r.workItemId, notes: r.notes } : { ok: false, error: r.error };
@@ -331,7 +339,7 @@ app.whenReady().then(async () => {
   ipcMain.handle(IPC.addItem, (_e, repo: string, kind: 'issue' | 'pr', number: number) => {
     // Built from a configured repository, never from free text, so the address can only point at one of them.
     if (!Object.hasOwn(getCtx().settings.repos, String(repo)) || !Number.isInteger(number) || number < 1) return { ok: false, error: 'Choose one of your configured repositories and an issue or pull request number.' } satisfies AddResult;
-    return addByText(`https://github.com/${repo}/${kind === 'issue' ? 'issues' : 'pull'}/${number}`);
+    return addByText(`https://${githubHost()}/${repo}/${kind === 'issue' ? 'issues' : 'pull'}/${number}`);
   });
   ipcMain.handle(IPC.listCandidates, async (_e, repo: string, kind: Candidate['kind']) => {
     const c = getCtx();
@@ -460,7 +468,7 @@ app.whenReady().then(async () => {
     return r.ok ? { ok: true, notes: [] } : { ok: false, error: r.error };
   });
   ipcMain.handle(IPC.reviewPr, async (_e, workItemId: string, prUrl: string) => {
-    const ref = parsePullRequestRef(String(prUrl));
+    const ref = parsePullRequestRef(String(prUrl), githubHost());
     if (!ref) return { ok: false, error: 'That is not a pull request address.' };
     const r = await getCtx().service.startReview(ref, { workItemId: String(workItemId) });
     return r.ok ? { ok: true, notes: r.notes } : { ok: false, error: r.error };
@@ -559,11 +567,14 @@ app.whenReady().then(async () => {
     const p = expandHome(String(typed), os.homedir());
     return { exists: !!p && fs.existsSync(p), isGitRepo: !!p && fs.existsSync(path.join(p, '.git')) };
   });
-  ipcMain.handle(IPC.testTool, async (_e, tool: 'claude' | 'gh', bin: string) => {
+  ipcMain.handle(IPC.testTool, async (_e, tool: 'claude' | 'gh', bin: string, typedHost?: string) => {
     const name = expandHome(bin.trim(), os.homedir()) || (tool === 'claude' ? getCtx().settings.claudePath : getCtx().settings.ghPath) || tool;
     const lines = (t: string) => t.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     if (tool === 'gh') {
-      const r = await execCommand(name, 15_000, { shell: isWin })(['auth', 'status']);
+      // The host as typed, saved or not, so Test answers for what is on the screen.
+      const host = typeof typedHost === 'string' ? githubHostOf(typedHost) : getCtx().settings.githubHost;
+      if (host === null) return { ok: false, detail: 'The GitHub host is the address alone, like github.example.com.' };
+      const r = await execCommand(name, 15_000, { shell: isWin })(['auth', 'status', '--hostname', host ?? 'github.com']);
       const detail = lines(r.stdout || r.stderr).slice(0, 2).join(' · ');
       return r.code === 0 ? { ok: true, detail } : { ok: false, detail: detail || `Could not run "${name}". Is it installed and on your PATH?` };
     }

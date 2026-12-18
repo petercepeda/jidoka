@@ -51,3 +51,7 @@ Run the same line again to update. `npm run package -w @jidoka/app` builds it in
 Opened from the Dock, an app does not get the PATH your Terminal has, so Jidoka asks your login shell for it at start. That way `claude`, `gh` and Homebrew's `git` are found as they are in Terminal. Sign in to each once, in Terminal: `claude` and `gh auth login`.
 
 The installed app keeps its data in the same folder as `npm run dev`, so settings and history carry over.
+
+## GitHub Enterprise
+
+Put your company's GitHub host (like `github.example.com`) in Settings, under GitHub host, and log in to it once with `gh auth login --hostname github.example.com`. Every GitHub call, the agent's included, then goes there, and links to any other GitHub are refused by name.

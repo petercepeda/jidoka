@@ -33,6 +33,8 @@ export interface Settings {
   claudePath?: string;
   /** Command or path for the GitHub CLI. Empty means "gh" on the PATH. */
   ghPath?: string;
+  /** GitHub Enterprise: the company's own GitHub, as a host like github.example.com. Empty means github.com. */
+  githubHost?: string;
   /** The most permissive mode unattended runs may use (A7). */
   maxPermission: PermissionMode;
   /** The one line that discloses agent speech (D1). Empty means the built-in line. */
@@ -53,6 +55,16 @@ export const allowedModesFor = (max: PermissionMode): PermissionMode[] => PERMIS
 
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+
+/**
+ * The host alone, from "github.example.com" or an address pasted from the browser. github.com is the default, so it comes
+ * back as undefined and is never stored. null means it is not a host at all.
+ */
+export function githubHostOf(text: string): string | undefined | null {
+  const t = text.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase();
+  if (!t || t === 'github.com' || t === 'www.github.com') return undefined;
+  return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::\d{1,5})?$/.test(t) ? t : null;
+}
 
 /** A leading ~ is the home folder, as in a shell. Nothing that opens a folder or starts a program would know that. */
 export const expandHome = (p: string, home: string): string => (/^~(?=$|[\\/])/.test(p) ? home + p.slice(1) : p);
@@ -95,6 +107,12 @@ export function normalizeSettings(raw: unknown): { settings: Settings; problems:
   }
   const settings: Settings = { repos, maxPermission };
   for (const k of ['workRoot', 'claudePath', 'ghPath', 'disclosure'] as const) { const v = str(o[k]); if (v) settings[k] = v; }
+  const host = str(o.githubHost);
+  if (host) {
+    const h = githubHostOf(host);
+    if (h) settings.githubHost = h;
+    else if (h === null) problems.push(`"${host}" is not a GitHub address. Use the host alone, like github.example.com.`);
+  }
   const j = (o.jira && typeof o.jira === 'object' ? o.jira : {}) as Record<string, unknown>;
   const url = str(j.baseUrl), email = str(j.email), estimateField = str(j.estimateField), projectKey = str(j.projectKey)?.toUpperCase();
   if (url || email || estimateField || projectKey) settings.jira = { baseUrl: jiraSite(url) ?? url ?? '', email: email ?? '', ...(estimateField ? { estimateField } : {}), ...(projectKey ? { projectKey } : {}) };

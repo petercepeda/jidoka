@@ -18,13 +18,13 @@ type Row = { id: number; repo: string; path: string; check?: { exists: boolean; 
 type ProductRow = { name: string; project: string; components: string; repoIds: number[] };
 /** The kinds of run the app can start today. */
 const MODEL_KINDS: RunKind[] = ['implement', 'refine', 'decompose', 'spike', 'review', 'address_comments', 'fix_checks', 'resolve_conflicts'];
-type Form = { rows: Row[]; products: ProductRow[]; models: Partial<Record<RunKind, string>>; workRoot: string; claudePath: string; ghPath: string; maxPermission: PermissionMode; disclosure: string; notifications: boolean; jiraUrl: string; jiraEmail: string; jiraProject: string; jiraEstimate: string; /** Only what was just typed. The saved token never comes back to the page. */ jiraToken: string };
+type Form = { rows: Row[]; products: ProductRow[]; models: Partial<Record<RunKind, string>>; workRoot: string; claudePath: string; ghPath: string; githubHost: string; maxPermission: PermissionMode; disclosure: string; notifications: boolean; jiraUrl: string; jiraEmail: string; jiraProject: string; jiraEstimate: string; /** Only what was just typed. The saved token never comes back to the page. */ jiraToken: string };
 
 const toForm = (s: Settings): Form => ({
   rows: Object.entries(s.repos).map(([repo, path], id) => ({ id, repo, path })),
   products: (s.products ?? []).map((p) => ({ name: p.name, project: p.project, components: (p.components ?? []).join(', '), repoIds: p.repos.map((r) => Object.keys(s.repos).indexOf(r)) })),
   models: { ...s.models },
-  workRoot: s.workRoot ?? '', claudePath: s.claudePath ?? '', ghPath: s.ghPath ?? '', maxPermission: s.maxPermission, disclosure: s.disclosure ?? '', notifications: s.notifications !== false,
+  workRoot: s.workRoot ?? '', claudePath: s.claudePath ?? '', ghPath: s.ghPath ?? '', githubHost: s.githubHost ?? '', maxPermission: s.maxPermission, disclosure: s.disclosure ?? '', notifications: s.notifications !== false,
   jiraUrl: s.jira?.baseUrl ?? '', jiraEmail: s.jira?.email ?? '', jiraProject: s.jira?.projectKey ?? '', jiraEstimate: s.jira?.estimateField ?? '', jiraToken: '',
 });
 
@@ -60,6 +60,7 @@ function toSettings(f: Form): { settings?: Settings; problems: string[] } {
   if (f.workRoot.trim()) s.workRoot = f.workRoot.trim();
   if (f.claudePath.trim()) s.claudePath = f.claudePath.trim();
   if (f.ghPath.trim()) s.ghPath = f.ghPath.trim();
+  if (f.githubHost.trim()) s.githubHost = f.githubHost.trim();
   if (f.disclosure.trim()) s.disclosure = f.disclosure.trim();
   if (!f.notifications) s.notifications = false;
   const jira = toJira(f);
@@ -209,7 +210,7 @@ export function SettingsView() {
   const browseRoot = async () => { const p = await api.pickFolder('Choose where run checkouts are kept'); if (p) set({ workRoot: p }); };
   const test = async (tool: 'claude' | 'gh', bin: string) => {
     setTools((t) => ({ ...t, [tool]: { busy: true } }));
-    const r = await api.testTool(tool, bin);
+    const r = await api.testTool(tool, bin, tool === 'gh' ? form.githubHost : undefined);
     setTools((t) => ({ ...t, [tool]: { ok: r.ok, detail: r.detail } }));
   };
   const testJira = async () => {
@@ -281,7 +282,10 @@ export function SettingsView() {
         <CardHeader><CardTitle>Tools</CardTitle></CardHeader>
         <CardBody className="flex flex-col gap-4">
           {toolRow('claude', 'Agent program', form.claudePath, 'claude', 'Leave empty to use "claude" from your PATH. Test checks it runs.', 'claudePath')}
-          {toolRow('gh', 'GitHub CLI', form.ghPath, 'gh', 'Leave empty to use "gh" from your PATH. Test checks that you are logged in.', 'ghPath')}
+          {toolRow('gh', 'GitHub CLI', form.ghPath, 'gh', 'Leave empty to use "gh" from your PATH. Test checks that you are logged in to the GitHub below.', 'ghPath')}
+          <Field label="GitHub host" hint="For GitHub Enterprise, your company's GitHub, like github.example.com. Leave empty for github.com. Log in once with: gh auth login --hostname <host>">
+            <input className={input} value={form.githubHost} placeholder="github.com" onChange={(e) => set({ githubHost: e.target.value })} />
+          </Field>
         </CardBody>
       </Card>
 

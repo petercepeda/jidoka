@@ -185,7 +185,7 @@ export interface JidokaApi {
   pickFolder(title: string): Promise<string | undefined>;
   checkPath(p: string): Promise<{ exists: boolean; isGitRepo: boolean }>;
   /** Runs the tool's own version or login check, so a wrong path is found before a run fails. */
-  testTool(tool: 'claude' | 'gh', bin: string): Promise<{ ok: boolean; detail: string }>;
+  testTool(tool: 'claude' | 'gh', bin: string, host?: string): Promise<{ ok: boolean; detail: string }>;
   /** Signs in to Jira with what is typed. Without a token, the saved one is used, and only for the site it was saved for. */
   testJira(jira: JiraSettings, token?: string): Promise<{ ok: boolean; detail: string }>;
   /** Opens a terminal window running the agent program's own sign-in. This app never sees the credential. */

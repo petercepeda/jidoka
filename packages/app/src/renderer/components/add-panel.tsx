@@ -12,7 +12,8 @@ import { Button } from './ui/button';
 type Kind = 'issue' | 'pr';
 const KINDS: { id: Kind; label: string }[] = [{ id: 'issue', label: 'Issues' }, { id: 'pr', label: 'Pull requests' }];
 const NUMBER = /^#?(\d+)$/;
-const LINK = /^https:\/\/github\.com\/|^[\w.-]+\/[\w.-]+#\d+$/;
+/** A pull request or issue link on any GitHub (an Enterprise one too), or owner/repo#number. Which GitHub is allowed is checked when it is added. */
+const LINK = /^https:\/\/[^/\s]+\/[\w.-]+\/[\w.-]+\/(?:pull|issues)\/\d+|^[\w.-]+\/[\w.-]+#\d+$/;
 
 /** Pick an issue or pull request from a configured repository, or a ticket from a product or the Jira project, type its number, or paste a link. */
 export function AddPanel({ onClose, onDone, onOpenItem, onOpenSettings }: {
@@ -144,7 +145,7 @@ export function AddPanel({ onClose, onDone, onOpenItem, onOpenSettings }: {
         <div className="min-h-0 flex-1 overflow-y-auto p-2 pt-3">
           {isLink && !listed && (
             <button onClick={submit} className="mb-1 flex w-full items-center gap-2 rounded-lg border border-primary/30 bg-primary/10 px-3 py-2 text-left text-sm hover:bg-primary/15">
-              <GitPullRequest className="size-4 text-primary" /> <span className="truncate">Add <span className="font-mono">{q.replace('https://github.com/', '')}</span></span>
+              <GitPullRequest className="size-4 text-primary" /> <span className="truncate">Add <span className="font-mono">{q.replace(/^https:\/\/[^/]+\//, '')}</span></span>
               {busyKey === 'link' && <span className="ml-auto text-xs text-muted-foreground">Adding…</span>}
             </button>
           )}
