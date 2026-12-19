@@ -5,14 +5,13 @@ import { projectOfKey } from './ticket-keys.js';
 /** One choice of tickets to list. A product's id can never be a project key or a repository's name, since neither holds a colon. */
 export interface TicketSourceChoice { id: string; label: string; project: string; components?: string[] }
 
-/** What can be listed when adding work: each product, and the default project unless a product already covers all of it. */
+/** What can be listed when adding work: each product, and each project unless a product already covers all of it. */
 export function ticketSources(s: Pick<Settings, 'jira' | 'products'>): TicketSourceChoice[] {
   if (!s.jira) return [];
   const products = s.products ?? [];
-  const key = s.jira.projectKey;
   return [
     ...products.map((p) => ({ id: `product:${p.name}`, label: p.name, project: p.project, ...(p.components ? { components: p.components } : {}) })),
-    ...(key && !products.some((p) => p.project === key && !p.components) ? [{ id: key, label: `${key} (Jira)`, project: key }] : []),
+    ...(s.jira.projectKeys ?? []).filter((key) => !products.some((p) => p.project === key && !p.components)).map((key) => ({ id: key, label: `${key} (Jira)`, project: key })),
   ];
 }
 

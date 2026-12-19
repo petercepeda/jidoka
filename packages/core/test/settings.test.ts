@@ -24,20 +24,21 @@ test('validate: repository names, folders and the one-line disclosure', () => {
   assert.equal(validateSettings({ ...DEFAULT_SETTINGS, disclosure: 'two\nlines' }).length, 1);
   assert.equal(validateSettings({ ...DEFAULT_SETTINGS, disclosure: 'x'.repeat(201) }).length, 1);
 });
-test('jira: the address is reduced to the site, the project key is capitalised, and an empty section is no section', () => {
+test('jira: the address is reduced to the site, project keys are capitalised (an older file holds just one), and an empty section is no section', () => {
   const j = (jira: unknown) => normalizeSettings({ jira }).settings.jira;
-  assert.deepEqual(j({ baseUrl: 'https://example.atlassian.net/jira/your-work', email: ' me@example.com ', projectKey: 'demo', estimateField: '' }), { baseUrl: 'https://example.atlassian.net', email: 'me@example.com', projectKey: 'DEMO' });
+  assert.deepEqual(j({ baseUrl: 'https://example.atlassian.net/jira/your-work', email: ' me@example.com ', projectKey: 'demo', estimateField: '' }), { baseUrl: 'https://example.atlassian.net', email: 'me@example.com', projectKeys: ['DEMO'] });
+  assert.deepEqual(j({ baseUrl: 'https://example.atlassian.net', email: 'me@example.com', projectKeys: ['demo', ' other ', 'DEMO', ''] })?.projectKeys, ['DEMO', 'OTHER'], 'several projects, each once');
   for (const none of [undefined, 'x', {}, { baseUrl: ' ', email: '' }]) assert.equal(j(none), undefined);
 });
 test('jira: a half-filled or malformed connection is named, not saved', () => {
   const v = (jira: Settings['jira']) => validateSettings({ ...DEFAULT_SETTINGS, ...(jira ? { jira } : {}) });
   const good = { baseUrl: 'https://example.atlassian.net', email: 'me@example.com' };
   assert.deepEqual(v(good), []);
-  assert.deepEqual(v({ ...good, projectKey: 'DEMO', estimateField: 'customfield_10016' }), []);
+  assert.deepEqual(v({ ...good, projectKeys: ['DEMO', 'OTHER'], estimateField: 'customfield_10016' }), []);
   assert.match(v({ ...good, baseUrl: 'http://example.atlassian.net' })[0]!, /https/);
   assert.match(v({ ...good, email: '' })[0]!, /email/);
   assert.match(v({ ...good, estimateField: 'Story Points' })[0]!, /customfield_/);
-  assert.match(v({ ...good, projectKey: 'MY PROJECT' })[0]!, /key/);
+  assert.match(v({ ...good, projectKeys: ['DEMO', 'MY PROJECT'] })[0]!, /"MY PROJECT" is not a Jira project key/);
 });
 test('models: one per kind of run; blanks mean the default, and an unknown kind is reported', () => {
   const r = normalizeSettings({ models: { review: ' sonnet ', implement: '', deploy: 'opus' } });

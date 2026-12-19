@@ -21,7 +21,7 @@ const TOKEN = 'not-a-real-token';
 
 test('settings round trip: the connection goes to settings.json and the token only to an encrypted file', () => {
   const home = path.join(dir, 'round-trip');
-  const settings: Settings = { repos: {}, maxPermission: 'acceptEdits', jira: { baseUrl: SITE, email: 'me@example.com', projectKey: 'DEMO', estimateField: 'customfield_10016' } };
+  const settings: Settings = { repos: {}, maxPermission: 'acceptEdits', jira: { baseUrl: SITE, email: 'me@example.com', projectKeys: ['DEMO'], estimateField: 'customfield_10016' } };
   assert.deepEqual(validateSettings(settings), []);
   const store = new TokenStore(path.join(home, 'jira-token.bin'), fake());
   assert.deepEqual(store.read(SITE), { kind: 'absent' });

@@ -26,7 +26,7 @@ export function AddPanel({ onClose, onDone, onOpenItem, onOpenSettings }: {
   const [sources, setSources] = useState<TicketSourceChoice[]>([]);
   /** The chosen repository, or the id of the chosen ticket source. */
   const [repo, setRepo] = useState<string>();
-  const [jira, setJira] = useState<{ projectKey?: string }>();
+  const [jira, setJira] = useState<object>();
   const [tab, setTab] = useState<Kind>((getPref('addKind') as Kind) === 'pr' ? 'pr' : 'issue');
   const source = sources.find((s) => s.id === repo);
   const isProject = !!source;

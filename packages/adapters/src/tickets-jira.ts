@@ -78,14 +78,14 @@ export class JiraTickets implements TicketProvider {
     if (me.status === 401 || me.status === 403) throw new JiraError(me.status, `Jira ${me.status}: ${me.text}`);
   }
 
-  /** For the Test button: signs in, then checks that the configured project and estimate field exist. Never throws. */
-  async checkConnection(projectKey?: string): Promise<{ ok: boolean; detail: string }> {
+  /** For the Test button: signs in, then checks that the configured projects and estimate field exist. Never throws. */
+  async checkConnection(projectKeys: readonly string[] = []): Promise<{ ok: boolean; detail: string }> {
     try {
       const me = await this.call('GET', '/rest/api/3/myself');
       if (me.status === 404) return { ok: false, detail: 'There is no Jira at this address. Check the site address.' };
       if (me.status !== 200 || !me.json) return { ok: false, detail: `Jira ${me.status}: ${me.status === 200 ? 'it answered with a web page instead of data' : me.text}` };
       const who = `Signed in as ${me.json.displayName ?? this.cfg.email}`;
-      if (projectKey) {
+      for (const projectKey of projectKeys) {
         const p = await this.call('GET', `/rest/api/3/project/${encodeURIComponent(projectKey)}`);
         if (p.status === 404) return { ok: false, detail: `${who}, but project ${projectKey} was not found or you do not have access to it.` };
         if (p.status !== 200) return { ok: false, detail: `${who}, but project ${projectKey} could not be read. Jira ${p.status}: ${p.text}` };
@@ -95,8 +95,22 @@ export class JiraTickets implements TicketProvider {
         if (f.status !== 200 || !Array.isArray(f.json)) return { ok: false, detail: `${who}, but the fields could not be read. Jira ${f.status}: ${f.text.slice(0, 300)}` };
         if (!f.json.some((x: any) => x?.id === this.cfg.estimateField)) return { ok: false, detail: `${who}, but there is no field ${this.cfg.estimateField}.` };
       }
-      return { ok: true, detail: projectKey ? `${who} · can read ${projectKey}` : who };
+      return { ok: true, detail: projectKeys.length ? `${who} · can read ${projectKeys.join(', ')}` : who };
     } catch (e) { return { ok: false, detail: (e as Error).message }; }
+  }
+
+  /**
+   * The site's own number fields, which is what an estimate is kept in. Jira shows people only their names, and two can share one,
+   * so the id comes along. The ones named like an estimate come first; choosing stays the person's.
+   */
+  async estimateFields(): Promise<{ id: string; name: string; likely: boolean }[]> {
+    await this.confirmSignedIn(); // an anonymous visitor gets a shorter list, not an error
+    const r = await this.call('GET', '/rest/api/3/field');
+    if (r.status !== 200 || !Array.isArray(r.json)) throw new JiraError(r.status, `Jira ${r.status}: ${r.status === 200 ? 'it answered with something that is not a list of fields' : r.text}`);
+    return r.json
+      .filter((f: any) => /^customfield_\d+$/.test(f?.id ?? '') && f.schema?.type === 'number')
+      .map((f: any) => ({ id: String(f.id), name: String(f.name ?? f.id), likely: /\bpoints?\b|estimat/i.test(f.name ?? '') }))
+      .sort((a: { name: string; likely: boolean }, b: { name: string; likely: boolean }) => Number(b.likely) - Number(a.likely) || a.name.localeCompare(b.name));
   }
 
   private fields(): string[] { return this.cfg.estimateField ? [...BASE_FIELDS, this.cfg.estimateField] : BASE_FIELDS; }

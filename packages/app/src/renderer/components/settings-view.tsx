@@ -7,7 +7,7 @@ import type { PermissionMode, RunKind } from '@jidoka/core';
 import { api } from '@/lib/api';
 import { KIND_LABEL } from '@/lib/attention';
 import { cn } from '@/lib/utils';
-import type { CheckoutCandidate, CleanupResult, JiraTokenState } from '../../shared/api';
+import type { CheckoutCandidate, CleanupResult, JiraFields, JiraTokenState } from '../../shared/api';
 import { Button } from './ui/button';
 import { SignIn } from './sign-in';
 import { RepoFinder } from './repo-finder';
@@ -26,17 +26,19 @@ const toForm = (s: Settings): Form => ({
   products: (s.products ?? []).map((p) => ({ name: p.name, project: p.project, components: (p.components ?? []).join(', '), repoIds: p.repos.map((r) => Object.keys(s.repos).indexOf(r)) })),
   models: { ...s.models },
   workRoot: s.workRoot ?? '', claudePath: s.claudePath ?? '', ghPath: s.ghPath ?? '', githubHost: s.githubHost ?? '', maxPermission: s.maxPermission, disclosure: s.disclosure ?? '', notifications: s.notifications !== false,
-  jiraUrl: s.jira?.baseUrl ?? '', jiraEmail: s.jira?.email ?? '', jiraProject: s.jira?.projectKey ?? '', jiraEstimate: s.jira?.estimateField ?? '', jiraToken: '',
+  jiraUrl: s.jira?.baseUrl ?? '', jiraEmail: s.jira?.email ?? '', jiraProject: (s.jira?.projectKeys ?? []).join(', '), jiraEstimate: s.jira?.estimateField ?? '', jiraToken: '',
 });
 
 const reposOf = (p: ProductRow, f: Form) => f.rows.filter((r) => p.repoIds.includes(r.id)).map((r) => r.repo.trim()).filter(Boolean);
 
 const comparable = (f: Form) => JSON.stringify({ ...f, models: MODEL_KINDS.map((k) => f.models[k]?.trim() ?? ''), rows: f.rows.map(({ repo, path }) => ({ repo: repo.trim(), path: path.trim() })), products: f.products.map(({ repoIds: _, ...p }, i) => ({ ...p, repos: reposOf(f.products[i]!, f) })) });
 
+const keysOf = (t: string) => [...new Set(t.split(',').map((k) => k.trim().toUpperCase()).filter(Boolean))];
+
 function toJira(f: Form): JiraSettings | undefined {
-  const url = f.jiraUrl.trim(), email = f.jiraEmail.trim(), projectKey = f.jiraProject.trim().toUpperCase(), estimateField = f.jiraEstimate.trim();
-  if (!url && !email && !projectKey && !estimateField && !f.jiraToken.trim()) return undefined;
-  return { baseUrl: jiraSite(url) ?? url, email, ...(projectKey ? { projectKey } : {}), ...(estimateField ? { estimateField } : {}) };
+  const url = f.jiraUrl.trim(), email = f.jiraEmail.trim(), projectKeys = keysOf(f.jiraProject), estimateField = f.jiraEstimate.trim();
+  if (!url && !email && !projectKeys.length && !estimateField && !f.jiraToken.trim()) return undefined;
+  return { baseUrl: jiraSite(url) ?? url, email, ...(projectKeys.length ? { projectKeys } : {}), ...(estimateField ? { estimateField } : {}) };
 }
 
 function toSettings(f: Form): { settings?: Settings; problems: string[] } {
@@ -80,6 +82,32 @@ const LEVELS: { value: PermissionMode; title: string; body: string }[] = [
 
 function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
   return <label className="flex flex-col gap-1.5"><span className="text-sm font-medium">{label}</span>{children}{hint && <span className="text-xs text-muted-foreground">{hint}</span>}</label>;
+}
+
+/** Jira shows people a field's name, never its id, so the id is looked up and picked by name. */
+function EstimateField({ value, onChange, ready, load }: { value: string; onChange: (v: string) => void; ready: boolean; load: () => Promise<JiraFields> }) {
+  const [found, setFound] = useState<JiraFields>();
+  const [busy, setBusy] = useState(false);
+  const find = async () => { setBusy(true); try { setFound(await load()); } finally { setBusy(false); } };
+  const fields = found?.ok ? found.fields : [];
+  const option = (f: { id: string; name: string }) => <option key={f.id} value={f.id}>{f.name} ({f.id.replace('customfield_', '')})</option>;
+  return (
+    <Field label="Estimate field" hint={fields.length ? 'The number in brackets tells apart fields with the same name.' : 'Optional. Without it, estimates are not checked. Find lists your fields by name.'}>
+      <div className="flex gap-2">
+        {fields.length ? (
+          <select className={input} value={value} onChange={(e) => onChange(e.target.value)}>
+            <option value="">None</option>
+            {value && !fields.some((f) => f.id === value) && <option value={value}>{value} (not a number field here)</option>}
+            {fields.some((f) => f.likely) && <optgroup label="Likely">{fields.filter((f) => f.likely).map(option)}</optgroup>}
+            <optgroup label="Other number fields">{fields.filter((f) => !f.likely).map(option)}</optgroup>
+          </select>
+        ) : <input className={input} value={value} placeholder="customfield_10016" onChange={(e) => onChange(e.target.value)} />}
+        <Button type="button" onClick={(e) => { e.preventDefault(); void find(); }} disabled={busy || !ready}>{busy ? 'Finding…' : 'Find'}</Button>
+      </div>
+      {found && !found.ok && <span role="status" className="text-xs text-bad">{found.error}</span>}
+      {found?.ok && !fields.length && <span role="status" className="text-xs text-muted-foreground">This Jira has no number fields, so there is no estimate to check.</span>}
+    </Field>
+  );
 }
 
 function formatAge(finishedAt: string): string {
@@ -257,7 +285,7 @@ export function SettingsView() {
     setSaving(true);
     try {
       const r = await api.saveSettings(settings, form.jiraToken.trim() || undefined);
-      const kept: Form = { ...form, jiraUrl: settings.jira?.baseUrl ?? '', jiraProject: settings.jira?.projectKey ?? '', jiraToken: '' };
+      const kept: Form = { ...form, jiraUrl: settings.jira?.baseUrl ?? '', jiraProject: (settings.jira?.projectKeys ?? []).join(', '), jiraToken: '' };
       if (r.ok) { setProblems([]); setForm(kept); setSaved(kept); setJiraToken(r.jiraToken); setNote(r.note ?? 'Saved.'); } else setProblems(r.problems);
     } finally { setSaving(false); }
   };
@@ -338,12 +366,10 @@ export function SettingsView() {
             {jiraToken === 'unreadable' && !form.jiraToken && <span className="text-xs text-bad">The saved token could not be read on this computer. Paste it again.</span>}
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Project key" hint="Its open tickets are listed when you add work.">
-              <input className={input} value={form.jiraProject} placeholder="DEMO" onChange={(e) => set({ jiraProject: e.target.value })} />
+            <Field label="Projects" hint="The keys of the projects to list tickets from, with commas between. You can add any other ticket by typing its key.">
+              <input className={input} value={form.jiraProject} placeholder="DEMO, SHOP" onChange={(e) => set({ jiraProject: e.target.value })} />
             </Field>
-            <Field label="Estimate field" hint="Optional. Without it, estimates are not checked.">
-              <input className={input} value={form.jiraEstimate} placeholder="customfield_10016" onChange={(e) => set({ jiraEstimate: e.target.value })} />
-            </Field>
+            <EstimateField value={form.jiraEstimate} onChange={(v) => set({ jiraEstimate: v })} ready={!!toJira(form)} load={() => api.jiraFields(toJira(form)!, form.jiraToken.trim() || undefined)} />
           </div>
           <div className="flex items-center gap-3">
             <Button onClick={() => void testJira()} disabled={tools.jira?.busy || !toJira(form)}>{tools.jira?.busy ? 'Testing…' : 'Test connection'}</Button>
@@ -355,7 +381,7 @@ export function SettingsView() {
       <Card>
         <CardHeader><CardTitle>Products</CardTitle></CardHeader>
         <CardBody className="flex flex-col gap-3">
-          <p className="text-sm text-muted-foreground">Optional. A part of a Jira project and the repositories its tickets are built in. Each one can be listed when you add work, and its tickets only offer its own repositories.</p>
+          <p className="text-sm text-muted-foreground">Optional. Says which repositories a project's tickets are built in, so a ticket only offers those. Give it components to cover just part of a project. Each product can also be listed on its own when you add work.</p>
           {form.products.length > 0 && !toJira(form) && <p className="text-sm text-warn">Products need the Jira connection above.</p>}
           {form.products.map((p, i) => (
             <div key={i} role="group" aria-label={p.name.trim() || 'New product'} className="flex flex-col gap-3 rounded-lg border border-border p-3">
@@ -379,7 +405,7 @@ export function SettingsView() {
               </fieldset>
             </div>
           ))}
-          <div><Button size="sm" onClick={() => set({ products: [...form.products, { name: '', project: form.jiraProject.trim(), components: '', repoIds: [] }] })}><Plus className="size-4" /> Add product</Button></div>
+          <div><Button size="sm" onClick={() => set({ products: [...form.products, { name: '', project: keysOf(form.jiraProject).length === 1 ? keysOf(form.jiraProject)[0]! : '', components: '', repoIds: [] }] })}><Plus className="size-4" /> Add product</Button></div>
         </CardBody>
       </Card>
 

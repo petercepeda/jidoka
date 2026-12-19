@@ -49,6 +49,7 @@ const api: JidokaApi = {
   findClones: (host) => ipcRenderer.invoke(IPC.findClones, host),
   testTool: (tool, bin, host) => ipcRenderer.invoke(IPC.testTool, tool, bin, host),
   testJira: (jira, token) => ipcRenderer.invoke(IPC.testJira, jira, token),
+  jiraFields: (jira, token) => ipcRenderer.invoke(IPC.jiraFields, jira, token),
   signIn: (bin) => ipcRenderer.invoke(IPC.signIn, bin),
   watchError: () => ipcRenderer.invoke(IPC.watchError),
   onOpenItem: (cb) => { const h = (_e: unknown, id: string) => cb(id); ipcRenderer.on(IPC.openItem, h); return () => { ipcRenderer.removeListener(IPC.openItem, h); }; },

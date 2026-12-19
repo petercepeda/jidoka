@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, refinementText, refinementView, previewTicketUpdate, updateTicket, createSplit, editPiece, previewSplit, splitView, editFindings, findingsText, findingsView, postComment, previewComment, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, gather, PrWatcher, runNotice, buildInbox, buildToContinue, isSampleOnly, normalizeSettings, cloneRepo, githubHostOf, githubLinkHost, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Notice, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
 import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, handedOn, httpFetch, loginPath, findClones, readTail, spawnProcess, trackedFiles } from '@jidoka/adapters';
-import { IPC, type AddResult, type Candidate, type AuditView, type BacklogRow, type BacklogView, type BuildView, type CheckoutCandidate, type JiraTokenState, type RefineChanges, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
+import { IPC, type AddResult, type Candidate, type AuditView, type BacklogRow, type BacklogView, type BuildView, type CheckoutCandidate, type JiraFields, type JiraTokenState, type RefineChanges, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
 
 // The installed app keeps its data where the one run from source does, so settings, history and the Jira token carry over.
 if (app.isPackaged) app.setPath('userData', path.join(app.getPath('appData'), '@jidoka', 'app'));
@@ -610,7 +610,13 @@ app.whenReady().then(async () => {
   ipcMain.handle(IPC.testJira, async (_e, jira: JiraSettings, typedToken?: string) => {
     const j = normalizeSettings({ jira }).settings.jira;
     const c = connectJira(j, typeof typedToken === 'string' && typedToken.trim() ? typedToken.trim() : undefined);
-    return 'jira' in c ? c.jira.checkConnection(j?.projectKey) : { ok: false, detail: c.jiraMissing };
+    return 'jira' in c ? c.jira.checkConnection(j?.projectKeys) : { ok: false, detail: c.jiraMissing };
+  });
+  ipcMain.handle(IPC.jiraFields, async (_e, jira: JiraSettings, typedToken?: string): Promise<JiraFields> => {
+    const { estimateField: _, projectKeys: __, ...site } = jira; // what is being looked up cannot be what stops the lookup
+    const c = connectJira(normalizeSettings({ jira: site }).settings.jira, typeof typedToken === 'string' && typedToken.trim() ? typedToken.trim() : undefined);
+    if (!('jira' in c)) return { ok: false, error: c.jiraMissing };
+    try { return { ok: true, fields: await c.jira.estimateFields() }; } catch (e) { return { ok: false, error: (e as Error).message }; }
   });
   ipcMain.handle(IPC.signIn, (_e, bin: string) => openSignInTerminal(expandHome(String(bin ?? '').trim(), os.homedir()) || getCtx().settings.claudePath || 'claude'));
   ipcMain.handle(IPC.listCleanupCandidates, async () => {

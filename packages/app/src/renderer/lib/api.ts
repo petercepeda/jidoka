@@ -66,6 +66,7 @@ function browserDemo(): JidokaApi {
     checkPath: async (p) => ({ exists: !!p, isGitRepo: !!p }),
     findClones: async () => ({ host: 'github.com', clones: [], complete: true, error: 'Demo mode: not looking at this computer.' }),
     testTool: async (tool) => ({ ok: true, detail: `${tool} (demo mode)` }),
+    jiraFields: async () => ({ ok: false, error: 'Demo mode: not connected to Jira.' }),
     testJira: async () => ({ ok: false, detail: 'Demo mode: not connected to Jira.' }),
     signIn: async () => ({ ok: false, detail: 'Demo mode: sign-in is only available in the app.' }),
     watchError: async () => undefined,

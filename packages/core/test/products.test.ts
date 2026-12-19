@@ -19,11 +19,12 @@ test('a ticket no component claims goes to the whole-project product, or to none
   assert.deepEqual(productsForTicket(undefined, { key: 'DEMO-1', components: [] }), []);
 });
 
-test('what can be listed: products, and the default project unless a product already covers it all', () => {
-  const jira = { baseUrl: 'https://example.atlassian.net', email: 'me@example.com', projectKey: 'DEMO' };
+test('what can be listed: products, and each project unless a product already covers it all', () => {
+  const jira = { baseUrl: 'https://example.atlassian.net', email: 'me@example.com', projectKeys: ['DEMO'] };
   const ids = (products: Product[]) => ticketSources({ jira, products }).map((s) => s.id);
   assert.deepEqual(ids([]), ['DEMO']);
   assert.deepEqual(ids([shop]), ['product:Shop', 'DEMO']);
+  assert.deepEqual(ticketSources({ jira: { ...jira, projectKeys: ['DEMO', 'OTHER'] }, products: [rest] }).map((s) => s.id), ['product:Everything else', 'OTHER']);
   assert.deepEqual(ids([shop, rest]), ['product:Shop', 'product:Everything else']);
   assert.deepEqual(ticketSources({ jira, products: [shop] })[0]!.components, ['Checkout', 'Basket']);
   assert.deepEqual(ticketSources({ products: [shop] }), [], 'without a Jira connection there is nothing to list from');

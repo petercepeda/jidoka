@@ -9,8 +9,8 @@ export interface JiraSettings {
   email: string;
   /** The custom field holding the estimate, if the site uses one. Without it the estimate is "not checked" (G3). */
   estimateField?: string;
-  /** The project whose open tickets are listed for picking. */
-  projectKey?: string;
+  /** The projects whose open tickets are listed for picking. Any other ticket can still be added by its key. */
+  projectKeys?: string[];
 }
 
 /** A part of a Jira project, and the repositories its tickets are built in. */
@@ -114,8 +114,10 @@ export function normalizeSettings(raw: unknown): { settings: Settings; problems:
     else if (h === null) problems.push(`"${host}" is not a GitHub address. Use the host alone, like github.example.com.`);
   }
   const j = (o.jira && typeof o.jira === 'object' ? o.jira : {}) as Record<string, unknown>;
-  const url = str(j.baseUrl), email = str(j.email), estimateField = str(j.estimateField), projectKey = str(j.projectKey)?.toUpperCase();
-  if (url || email || estimateField || projectKey) settings.jira = { baseUrl: jiraSite(url) ?? url ?? '', email: email ?? '', ...(estimateField ? { estimateField } : {}), ...(projectKey ? { projectKey } : {}) };
+  const url = str(j.baseUrl), email = str(j.email), estimateField = str(j.estimateField);
+  // Older files hold one key, under projectKey.
+  const projectKeys = [...new Set((Array.isArray(j.projectKeys) ? j.projectKeys : [j.projectKey]).map((k) => str(k)?.toUpperCase()).filter((k): k is string => !!k))];
+  if (url || email || estimateField || projectKeys.length) settings.jira = { baseUrl: jiraSite(url) ?? url ?? '', email: email ?? '', ...(estimateField ? { estimateField } : {}), ...(projectKeys.length ? { projectKeys } : {}) };
   const products = normalizeProducts(o.products, repos, problems);
   if (products.length) settings.products = products;
   const models: Partial<Record<RunKind, string>> = {};
@@ -140,7 +142,7 @@ export function jiraProblems(j: JiraSettings): string[] {
   if (!jiraSite(j.baseUrl)) out.push('The Jira site needs an address like https://example.atlassian.net.');
   if (!/^[^\s@:]+@[^\s@:]+$/.test(j.email)) out.push('Jira needs the email you sign in with.');
   if (j.estimateField && !/^customfield_\d+$/.test(j.estimateField)) out.push('The Jira estimate field is an id like customfield_10016.');
-  if (j.projectKey && !PROJECT_KEY.test(j.projectKey)) out.push('The Jira project is its key, like DEMO.');
+  for (const k of j.projectKeys ?? []) if (!PROJECT_KEY.test(k)) out.push(`"${k}" is not a Jira project key. Use the letters before the dash in a ticket, like DEMO, with commas between several.`);
   return out;
 }
 

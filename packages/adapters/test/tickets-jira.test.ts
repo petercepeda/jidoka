@@ -125,8 +125,8 @@ test('checkConnection signs in, then checks the project and the estimate field, 
     return over[p] ?? { json: p.endsWith('/field') ? [{ id: 'customfield_1' }] : { displayName: 'Sam' } };
   });
   assert.deepEqual(await site().jira().checkConnection(), { ok: true, detail: 'Signed in as Sam' });
-  assert.deepEqual(await site().jira({ estimateField: 'customfield_1' }).checkConnection('DEMO'), { ok: true, detail: 'Signed in as Sam · can read DEMO' });
-  const bad = async (s: ReturnType<typeof site>, extra = {}) => { const r = await s.jira(extra).checkConnection('DEMO'); assert.equal(r.ok, false); return r.detail; };
+  assert.deepEqual(await site().jira({ estimateField: 'customfield_1' }).checkConnection(['DEMO', 'OTHER']), { ok: true, detail: 'Signed in as Sam · can read DEMO, OTHER' });
+  const bad = async (s: ReturnType<typeof site>, extra = {}) => { const r = await s.jira(extra).checkConnection(['OTHER', 'DEMO']); assert.equal(r.ok, false); return r.detail; };
   assert.match(await bad(site({ '/rest/api/3/myself': { status: 401 } })), /not accepted/);
   assert.match(await bad(site({ '/rest/api/3/myself': { status: 404 } })), /no Jira at this address/);
   assert.match(await bad(site({ '/rest/api/3/myself': { status: 302 } })), /check the site address/);
@@ -134,6 +134,19 @@ test('checkConnection signs in, then checks the project and the estimate field, 
   assert.match(await bad(site(), { estimateField: 'customfield_2' }), /no field customfield_2/);
   const down = new JiraTickets({ baseUrl: 'https://example.atlassian.net', email: 'a@b.c', token: 't0ken', fetch: async () => { throw new Error('Could not reach example.atlassian.net (ENOTFOUND).'); } });
   assert.deepEqual(await down.checkConnection(), { ok: false, detail: 'Could not reach example.atlassian.net (ENOTFOUND).' });
+});
+test('the estimate field is offered by name: number fields only, the likely ones first, and a failed read is not an empty list', async () => {
+  const fields = [
+    { id: 'customfield_3', name: 'Headcount', schema: { type: 'number' } }, { id: 'customfield_1', name: 'Story Points', schema: { type: 'number' } },
+    { id: 'customfield_2', name: 'Points of contact', schema: { type: 'array' } }, { id: 'timeestimate', name: 'Remaining Estimate', schema: { type: 'number' } },
+    { id: 'customfield_4', name: 'Story point estimate', schema: { type: 'number' } }, { id: 'customfield_5' },
+  ];
+  const s = server((c) => ({ json: c.url.endsWith('/field') ? fields : { displayName: 'Sam' } }));
+  assert.deepEqual(await s.jira().estimateFields(), [
+    { id: 'customfield_4', name: 'Story point estimate', likely: true }, { id: 'customfield_1', name: 'Story Points', likely: true }, { id: 'customfield_3', name: 'Headcount', likely: false },
+  ]);
+  await assert.rejects(server(() => ({ status: 401 })).jira().estimateFields(), /not accepted/);
+  await assert.rejects(server((c) => (c.url.endsWith('/field') ? { status: 503 } : { json: {} })).jira().estimateFields(), JiraError);
 });
 test('Jira\'s own reason is passed on, and a web page is not', async () => {
   await assert.rejects(server(() => ({ status: 400, json: { errorMessages: ['The value DEMO does not exist.'], errors: {} } })).jira().searchBacklog({ project: 'DEMO' }), /Jira 400: The value DEMO does not exist\./);
