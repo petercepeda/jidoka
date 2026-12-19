@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronRight, CircleAlert, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, ChevronRight, CircleAlert, RefreshCw } from 'lucide-react';
 import { groupBacklog, searchTickets, type BacklogGroup } from '@jidoka/core/backlog';
 import type { InboxRow } from '@jidoka/core/inbox';
 import { ticketSources } from '@jidoka/core/products';
@@ -9,6 +9,7 @@ import { getPref, setPref } from '@/lib/prefs';
 import { cn } from '@/lib/utils';
 import { EVERYTHING, type BacklogRow, type BacklogView as Backlog, type QueueState } from '../../shared/api';
 import { Asks } from './asks';
+import { Detail } from './detail';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Card } from './ui/card';
@@ -21,7 +22,7 @@ const NO_QUEUE: QueueState = { waiting: [], starting: [], failed: [] };
 const ANYONE = '', NOBODY = ':nobody';
 
 /** Tickets nobody is working on and that hold nothing to read. Refining one that failed tries it again. */
-const canRefine = (group: BacklogGroup, item?: InboxRow) => group === 'ready' || group === 'needs_work' || (group === 'waiting' && item?.attention === 'failed');
+const canRefine = (group: BacklogGroup, item?: InboxRow) => (item?.hidden && item.pendingDrafts > 0 ? false : group === 'ready' || group === 'needs_work' || (group === 'waiting' && item?.attention === 'failed'));
 
 function Row({ t, group, item, queued, ticked, onTick, onOpen }: { t: BacklogRow; group: BacklogGroup; item?: InboxRow; /** Where it is in a batch that has not reached it. */ queued?: string; ticked: boolean; onTick?: () => void; onOpen: (id: string) => Promise<void> }) {
   const [open, setOpen] = useState(false);
@@ -30,9 +31,8 @@ function Row({ t, group, item, queued, ticked, onTick, onOpen }: { t: BacklogRow
   const show = async () => {
     setBusy(true); setError(undefined);
     try {
-      // "owner/repo#12" could also be a pull request, so a GitHub issue goes by its address.
-      const r = item ? { ok: true as const, workItemId: item.id } : await api.addLink(t.key.includes('#') && t.url ? t.url : t.key);
-      if (!r.ok) setError(r.error); else if (r.workItemId) await onOpen(r.workItemId);
+      const r = item ? { ok: true as const, workItemId: item.id } : await api.openTicket(t.key);
+      if (!r.ok) setError(r.error); else await onOpen(r.workItemId);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   };
   const building = group === 'ready' || group === 'needs_work';
@@ -67,7 +67,7 @@ function Row({ t, group, item, queued, ticked, onTick, onOpen }: { t: BacklogRow
 }
 
 /** Open tickets, grouped by what to do with them next. `active` is false while another page covers this one. */
-export function BacklogView({ active, inbox, onOpen, onOpenSettings }: { active: boolean; inbox: readonly InboxRow[]; onOpen: (id: string) => Promise<void>; onOpenSettings: () => void }) {
+export function BacklogView({ active, inbox, reload, onOpenSettings }: { active: boolean; /** Every work item, the hidden ones included. */ inbox: readonly InboxRow[]; reload: () => Promise<void>; onOpenSettings: () => void }) {
   const [sources, setSources] = useState<{ id: string; label: string; /** Changes when the source's settings do. */ stamp: string }[]>();
   const [picked, setPicked] = useState<string | undefined>(getPref('backlogSource'));
   const [search, setSearch] = useState('');
@@ -76,6 +76,15 @@ export function BacklogView({ active, inbox, onOpen, onOpenSettings }: { active:
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(false);
   const seq = useRef(0);
+  const [openId, setOpenId] = useState<string>();
+  const root = useRef<HTMLDivElement>(null), listAt = useRef(0);
+  const page = () => root.current?.closest('main');
+  /** The items are read first, so a ticket opened for the first time is there to show. */
+  const onOpen = async (id: string) => { await reload(); listAt.current = page()?.scrollTop ?? 0; setOpenId(id); };
+  const opened = inbox.find((r) => r.id === openId);
+  const showing = !!opened;
+  // A ticket starts at its top, and going back returns to your place in the list.
+  useLayoutEffect(() => { page()?.scrollTo(0, showing ? 0 : listAt.current); }, [showing]);
   const [queue, setQueue] = useState(NO_QUEUE);
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => {
@@ -132,7 +141,14 @@ export function BacklogView({ active, inbox, onOpen, onOpenSettings }: { active:
     </div>
   );
   return (
-    <div className="mx-auto flex max-w-4xl flex-col gap-4 p-6">
+    <div ref={root}>
+    {opened && (
+      <div>
+        <div className="mx-auto max-w-3xl px-6 pt-4"><Button variant="ghost" size="sm" className="-ml-3" onClick={() => setOpenId(undefined)}><ArrowLeft className="size-4" /> Backlog</Button></div>
+        <Detail key={opened.id} row={opened} />
+      </div>
+    )}
+    <div className={cn('mx-auto max-w-4xl flex-col gap-4 p-6', showing ? 'hidden' : 'flex')}>
       <header>
         <h1 className="text-xl font-semibold">Backlog</h1>
         <p className="mt-1 text-sm text-muted-foreground">Open tickets, grouped by what to do next. The ones an agent could build without stopping to ask are ready.</p>
@@ -176,6 +192,7 @@ export function BacklogView({ active, inbox, onOpen, onOpenSettings }: { active:
         </p>
       )}
       {chosen.length > 0 && <RefineBar chosen={chosen} hidden={chosen.filter((t) => !shown.includes(t)).length} onDone={() => setTicked(new Set())} />}
+    </div>
     </div>
   );
 }

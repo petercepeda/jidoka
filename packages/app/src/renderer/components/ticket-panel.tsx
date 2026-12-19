@@ -78,7 +78,7 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
                   {t.labels.map((l) => <Badge key={l} className="font-mono">{l}</Badge>)}
                 </div>
                 {a && <Asks audit={a} />}
-                <details className="text-sm">
+                <details key={view.row.id} open={view.row.runCount === 0} className="text-sm">
                   <summary className="cursor-pointer text-muted-foreground">Description</summary>
                   <p className="mt-2 whitespace-pre-wrap text-muted-foreground">{t.description.trim() || '(no description)'}</p>
                 </details>

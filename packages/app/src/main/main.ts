@@ -164,12 +164,18 @@ async function refine(workItemId: string, chosen?: string, changes?: RefineChang
   return getCtx().service.startRefine(workItemId, { ...input, ...(gaps ? { gaps } : {}) });
 }
 
+const isTicketKey = (key: string) => /^[\w.-]+\/[\w.-]+#\d+$/.test(key) || parseJiraKey(key) === key;
+/** Reads a ticket the backlog lists, without adding it to the inbox: a run on it does that. */
+function lookAt(key: string) {
+  const [from, number] = key.split('#');
+  return getCtx().service.importTicket(number ? { provider: 'github', key, url: `https://${githubHost()}/${from}/issues/${number}` } : { provider: 'jira', key }, { look: true });
+}
+
 let batchNews: Notice[] = [];
-/** The tickets picked in the backlog to refine. Each is added to the inbox when its turn comes. */
+/** The tickets picked in the backlog to refine. Each is in the inbox once its run starts. */
 const refining = new RunQueue<RefinePick>({
   start: async ({ key, repo }) => {
-    const [from, number] = key.split('#');
-    const added = await getCtx().service.importTicket(number ? { provider: 'github', key, url: `https://${githubHost()}/${from}/issues/${number}` } : { provider: 'jira', key });
+    const added = await lookAt(key);
     if (!added.ok) return added;
     // Refined by hand while it waited: a second proposal would replace one nobody has read.
     const proposal = refinementView(getStore().draftsForWorkItem(added.workItemId));
@@ -360,6 +366,13 @@ async function addByText(text: string): Promise<AddResult> {
   }
   const ref = parsePullRequestRef(text, host);
   if (!ref) return { ok: false, error: 'Paste a GitHub issue URL, a Jira key or URL, a pull request URL, or owner/repo#number for a pull request.' };
+  // Adding back one that was removed shows what was done before. Adding it again reviews it again.
+  const removed = getStore().findWorkItemByTicket('github', `${ref.repo}#${ref.number}`);
+  if (removed?.hidden) {
+    getStore().setHidden(removed.id, false);
+    changed();
+    return { ok: true, kind: 'review', workItemId: removed.id, notes: ['Back in your inbox, with what was done before.'] };
+  }
   const r = await getCtx().service.startReview(ref);
   return r.ok ? { ok: true, kind: 'review', workItemId: r.workItemId, notes: r.notes } : { ok: false, error: r.error };
 }
@@ -388,6 +401,18 @@ app.whenReady().then(async () => {
   ipcMain.handle(IPC.sendReview, (_e, draftId: string, content: ReviewDraftContent, replace?: boolean) => sendReviewDraft({ store: getStore(), forge: getCtx().forge, ...(getCtx().settings.disclosure ? { disclosure: getCtx().settings.disclosure } : {}) }, draftId, content, replace ? { replace: true } : {}));
   ipcMain.handle(IPC.discard, (_e, draftId: string) => { getStore().setDraftStatus(draftId, 'discarded'); changed(); });
   ipcMain.handle(IPC.addLink, (_e, text: string) => addByText(String(text)));
+  ipcMain.handle(IPC.openTicket, async (_e, key: string) => {
+    if (!isTicketKey(String(key))) return { ok: false, error: 'That is not a ticket.' };
+    const r = await lookAt(String(key));
+    return r.ok ? { ok: true, workItemId: r.workItemId } : r;
+  });
+  ipcMain.handle(IPC.setInInbox, (_e, id: string, on: boolean) => {
+    const st = getStore();
+    if (!on && st.runsForWorkItem(String(id)).some((r) => r.status === 'running')) return { ok: false, error: 'A run is working on this. Stop it first.' };
+    st.setHidden(String(id), !on);
+    changed();
+    return { ok: true };
+  });
   ipcMain.handle(IPC.addItem, (_e, repo: string, kind: 'issue' | 'pr', number: number) => {
     // Built from a configured repository, never from free text, so the address can only point at one of them.
     if (!Object.hasOwn(getCtx().settings.repos, String(repo)) || !Number.isInteger(number) || number < 1) return { ok: false, error: 'Choose one of your configured repositories and an issue or pull request number.' } satisfies AddResult;
@@ -403,14 +428,14 @@ app.whenReady().then(async () => {
         const all = await c.tickets.searchBacklog({ project: source.project, ...(source.components ? { components: source.components } : {}), limit: 100 });
         const { kept } = skipContainers(all);
         return { ok: true, more: all.length >= 100, items: kept.map((t): Candidate => {
-          const known = getStore().findWorkItemByTicket('jira', t.key)?.id;
+          const item = getStore().findWorkItemByTicket('jira', t.key), known = item?.hidden ? undefined : item?.id;
           return { kind: 'ticket', key: t.key, number: Number(t.key.split('-').pop()), title: t.title, url: t.url ?? '', labels: t.labels, ...(t.status ? { status: t.status } : {}), ...(t.assignee ? { author: t.assignee } : {}), ...(known ? { workItemId: known } : {}) };
         }) };
       } catch (e) { return { ok: false, error: `Could not list tickets: ${(e as Error).message}` }; }
     }
     if (!Object.hasOwn(c.settings.repos, String(repo))) return { ok: false, error: `${repo} is not one of your repositories. Add it in Settings.` };
     const st = getStore();
-    const tracked = (n: number) => st.findWorkItemByTicket('github', `${repo}#${n}`)?.id;
+    const tracked = (n: number) => { const w = st.findWorkItemByTicket('github', `${repo}#${n}`); return w?.hidden ? undefined : w?.id; };
     try {
       if (kind === 'issue') {
         const list = await c.github.listOpenIssues(repo);
@@ -436,7 +461,7 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle(IPC.refineTickets, (_e, picks: RefinePick[]) => {
     const list = (Array.isArray(picks) ? picks : []).map((p) => ({ key: String(p?.key ?? ''), ...(p?.repo ? { repo: String(p.repo) } : {}) }));
-    refining.add(list.filter((p) => /^[\w.-]+\/[\w.-]+#\d+$/.test(p.key) || parseJiraKey(p.key) === p.key));
+    refining.add(list.filter((p) => isTicketKey(p.key)));
   });
   ipcMain.handle(IPC.refineQueue, () => refining.state());
   ipcMain.handle(IPC.clearRefineQueue, () => refining.clear());

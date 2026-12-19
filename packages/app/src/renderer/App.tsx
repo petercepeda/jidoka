@@ -18,7 +18,9 @@ const NO_ROWS: InboxRow[] = [];
 const FILTERS: Filter[] = ['all', 'needs_decision', 'running', 'failed'];
 
 export function App() {
-  const [rows, setRows] = useState<InboxRow[] | undefined>();
+  /** Every work item. The inbox shows the ones that are not hidden; the backlog needs to know about all of them. */
+  const [items, setItems] = useState<InboxRow[] | undefined>();
+  const rows = useMemo(() => items?.filter((r) => !r.hidden), [items]);
   const [error, setError] = useState<string>();
   const [filter, setFilter] = useState<Filter>('all');
   const [selected, setSelected] = useState<string>();
@@ -29,7 +31,7 @@ export function App() {
   const [addMsg, setAddMsg] = useState<string>();
   const [repoFilter, setRepoFilter] = useState<string>(getPref('repoFilter') ?? 'all');
 
-  const load = useCallback((p: Promise<InboxRow[]>) => p.then(setRows).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))), []);
+  const load = useCallback((p: Promise<InboxRow[]>) => p.then(setItems).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e))), []);
   const [stale, setStale] = useState<string>();
   useEffect(() => {
     const read = () => { void load(api.inbox()); void api.watchError().then(setStale); };
@@ -44,6 +46,7 @@ export function App() {
   }, [empty, view]);
   useEffect(() => api.onOpenItem((id) => { setShowAdd(false); openItem(id); }), []);
 
+  const [removed, setRemoved] = useState<{ id: string; title: string }>();
   const openAdd = () => { setShowAdd(true); setAddMsg(undefined); };
   const added = (r: { workItemId?: string; notes: string[] }) => {
     setShowAdd(false); setFilter('all'); setRepoFilter('all'); // so the item just added is not hidden by a filter
@@ -52,8 +55,7 @@ export function App() {
     void load(api.inbox());
   };
   const openItem = (id: string) => { setView('inbox'); setFilter('all'); setRepoFilter('all'); setSelected(id); };
-  /** The inbox is read first, so a ticket the backlog just added is there to show. */
-  const openFromBacklog = async (id: string) => { await load(api.inbox()); openItem(id); };
+  const reload = useCallback(() => load(api.inbox()), [load]);
   const changeRepo = (v: string) => { setRepoFilter(v); setPref('repoFilter', v); };
 
   const repoList = useMemo(() => [...new Set((rows ?? []).map((r) => repoOf(r.ticketKey)).filter((x): x is string => !!x))].sort(), [rows]);
@@ -81,7 +83,7 @@ export function App() {
         {navButton('backlog', 'Backlog', ListOrdered)}
         {navButton('settings', 'Settings', SettingsIcon, 'mt-auto')}
       </nav>
-      {backlogSeen && <main hidden={view !== 'backlog'} className="min-w-0 flex-1 overflow-y-auto"><BacklogView active={view === 'backlog'} inbox={rows ?? NO_ROWS} onOpen={openFromBacklog} onOpenSettings={() => setView('settings')} /></main>}
+      {backlogSeen && <main hidden={view !== 'backlog'} className="min-w-0 flex-1 overflow-y-auto"><BacklogView active={view === 'backlog'} inbox={items ?? NO_ROWS} reload={reload} onOpenSettings={() => setView('settings')} /></main>}
       {view === 'settings' ? <main className="min-w-0 flex-1 overflow-y-auto"><SettingsView /></main> : view === 'inbox' && <>
       <aside className="flex w-[400px] shrink-0 flex-col border-r border-border bg-card/40">
         <div className="flex items-center gap-2 px-4 pt-4">
@@ -89,6 +91,12 @@ export function App() {
         </div>
         <div className="px-3 pt-3">
           <Button variant="outline" size="sm" onClick={openAdd}><GitPullRequest className="size-4" /> Add an issue or pull request</Button>
+          {removed && items?.some((r) => r.id === removed.id && r.hidden) && (
+            <p role="status" className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+              <span className="min-w-0 flex-1 truncate" title={removed.title}>Removed “{removed.title}”</span>
+              <button className="shrink-0 font-medium text-primary hover:underline focus-visible:outline-2 focus-visible:outline-primary" onClick={() => void api.setInInbox(removed.id, true).then(() => openItem(removed.id))}>Undo</button>
+            </p>
+          )}
           {addMsg && <p role="status" className="mt-2 text-xs text-muted-foreground">{addMsg}</p>}
           {repoList.length > 1 && (
             <select aria-label="Repository or project" value={activeRepo} onChange={(e) => changeRepo(e.target.value)} className="mt-2 h-8 w-full rounded-lg border border-border bg-muted/50 px-2 text-xs focus-visible:outline-2 focus-visible:outline-primary">
@@ -123,7 +131,7 @@ export function App() {
         {stale && <p role="status" className="border-t border-border p-3 text-xs text-muted-foreground">Some pull requests could not be read from GitHub, so what is shown about them may be out of date. <span className="break-words">{stale}</span></p>}
       </aside>
       <main className="min-w-0 flex-1 overflow-y-auto">
-        {current ? <Detail row={current} /> : !empty && <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Select a work item</div>}
+        {current ? <Detail row={current} onRemoved={() => setRemoved({ id: current.id, title: current.title })} /> : !empty && <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Select a work item</div>}
       </main>
       </>}
       {showAdd && <AddPanel onClose={() => setShowAdd(false)} onDone={added} onOpenItem={(id) => { setShowAdd(false); openItem(id); }} onOpenSettings={() => { setShowAdd(false); setView('settings'); }} />}
