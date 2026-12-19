@@ -200,6 +200,19 @@ export function SettingsView() {
     });
   }, []);
 
+  // Which repository a folder is of depends on the GitHub host, so a new host looks at every folder again.
+  const host = form?.githubHost;
+  useEffect(() => {
+    if (host === undefined) return;
+    let current = true;
+    const t = setTimeout(() => void (async () => {
+      const paths = [...new Set((form?.rows ?? []).map((r) => r.path.trim()).filter(Boolean))];
+      const checks = new Map(await Promise.all(paths.map(async (p) => [p, await api.checkPath(p, host)] as const)));
+      if (current) setForm((f) => f && { ...f, rows: f.rows.map((r) => ({ ...r, check: checks.get(r.path.trim()) ?? r.check })) });
+    })(), 400);
+    return () => { current = false; clearTimeout(t); };
+  }, [host]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const dirty = useMemo(() => !!form && !!saved && comparable(form) !== comparable(saved), [form, saved]);
   if (!form || !saved) return <div className="p-6 text-sm text-muted-foreground">Loading settings…</div>;
 
@@ -208,12 +221,12 @@ export function SettingsView() {
   const setProduct = (i: number, patch: Partial<ProductRow>) => set({ products: form.products.map((p, j) => (j === i ? { ...p, ...patch } : p)) });
   // A folder whose origin names the repository fills in the name, when none was typed.
   const checkRow = async (i: number, path: string) => {
-    const check = path.trim() ? await api.checkPath(path.trim()) : undefined;
+    const check = path.trim() ? await api.checkPath(path.trim(), form.githubHost) : undefined;
     setForm((f) => f && { ...f, rows: f.rows.map((r, j) => (j === i ? { ...r, path, check, repo: r.repo.trim() || check?.repo || '' } : r)) });
     setNote(undefined);
   };
   const addClones = async (clones: { repo: string; path: string }[]) => {
-    const checked = await Promise.all(clones.map(async (c) => ({ ...c, check: await api.checkPath(c.path) })));
+    const checked = await Promise.all(clones.map(async (c) => ({ ...c, check: await api.checkPath(c.path, form.githubHost) })));
     setForm((f) => {
       if (!f) return f;
       const kept = f.rows.filter((r) => r.repo.trim() || r.path.trim()); // a blank row was only waiting to be filled
@@ -222,8 +235,8 @@ export function SettingsView() {
     });
     setNote(undefined);
   };
-  const browse = async (i: number) => { const p = await api.pickFolder('Choose the local clone'); if (p) await checkRow(i, p); };
-  const browseRoot = async () => { const p = await api.pickFolder('Choose where run checkouts are kept'); if (p) set({ workRoot: p }); };
+  const browse = async (i: number) => { const p = await api.pickFolder('Choose the local clone', form.rows[i]?.path.trim(), [...form.rows].reverse().map((r) => r.path.trim()).find(Boolean)); if (p) await checkRow(i, p); };
+  const browseRoot = async () => { const p = await api.pickFolder('Choose where run checkouts are kept', form.workRoot.trim()); if (p) set({ workRoot: p }); };
   const test = async (tool: 'claude' | 'gh', bin: string) => {
     setTools((t) => ({ ...t, [tool]: { busy: true } }));
     const r = await api.testTool(tool, bin, tool === 'gh' ? form.githubHost : undefined);
@@ -249,7 +262,11 @@ export function SettingsView() {
     } finally { setSaving(false); }
   };
 
-  const status = (r: Row) => !r.check ? null : !r.check.exists
+  /** The folder is a clone of something other than the name beside it: a typing slip that would only show up when a run fails. */
+  const misnamed = (r: Row) => !!r.check?.repo && !!r.repo.trim() && r.check.repo.toLowerCase() !== r.repo.trim().toLowerCase();
+  const status = (r: Row, i: number) => misnamed(r)
+    ? <span className="flex flex-wrap items-center gap-2 text-xs text-warn"><span className="flex items-center gap-1"><CircleAlert className="size-3.5" /> This folder is a clone of {r.check!.repo}</span><button type="button" className="underline hover:text-foreground" onClick={() => setRow(i, { repo: r.check!.repo! })}>Use that name</button></span>
+    : !r.check ? null : !r.check.exists
     ? <span className="flex items-center gap-1 text-xs text-bad"><CircleAlert className="size-3.5" /> Folder not found</span>
     : r.check.isGitRepo
       ? <span className="flex items-center gap-1 text-xs text-ok"><CircleCheck className="size-3.5" /> Git repository</span>
@@ -275,6 +292,17 @@ export function SettingsView() {
       {loadNote.length > 0 && <p role="status" className="rounded-lg border border-warn/30 bg-warn/10 p-3 text-sm text-warn">{loadNote.join(' ')}</p>}
 
       <Card>
+        <CardHeader><CardTitle>Tools</CardTitle></CardHeader>
+        <CardBody className="flex flex-col gap-4">
+          <Field label="GitHub host" hint="For GitHub Enterprise, your company's GitHub, like github.example.com. Leave empty for github.com. Log in once with: gh auth login --hostname <host>">
+            <input className={input} value={form.githubHost} placeholder="github.com" onChange={(e) => set({ githubHost: e.target.value })} />
+          </Field>
+          {toolRow('gh', 'GitHub CLI', form.ghPath, 'gh', 'Leave empty to use "gh" from your PATH. Test checks that you are logged in to the GitHub above.', 'ghPath')}
+          {toolRow('claude', 'Agent program', form.claudePath, 'claude', 'Leave empty to use "claude" from your PATH. Test checks it runs.', 'claudePath')}
+        </CardBody>
+      </Card>
+
+      <Card>
         <CardHeader><CardTitle>Repositories</CardTitle></CardHeader>
         <CardBody className="flex flex-col gap-3">
           <p className="text-sm text-muted-foreground">Jidoka reads and reviews code in your own local clones. It never clones anything for you.</p>
@@ -288,21 +316,10 @@ export function SettingsView() {
                 <Button onClick={() => void browse(i)} aria-label="Browse for folder"><FolderOpen className="size-4" /> Browse</Button>
                 <Button variant="ghost" onClick={() => set({ rows: form.rows.filter((_, j) => j !== i) })} aria-label="Remove repository"><Trash2 className="size-4" /></Button>
               </div>
-              {status(r)}
+              {status(r, i)}
             </div>
           ))}
           <div><Button size="sm" onClick={() => set({ rows: [...form.rows, { id: Math.max(-1, ...form.rows.map((r) => r.id)) + 1, repo: '', path: '' }] })}><Plus className="size-4" /> Add repository</Button></div>
-        </CardBody>
-      </Card>
-
-      <Card>
-        <CardHeader><CardTitle>Tools</CardTitle></CardHeader>
-        <CardBody className="flex flex-col gap-4">
-          {toolRow('claude', 'Agent program', form.claudePath, 'claude', 'Leave empty to use "claude" from your PATH. Test checks it runs.', 'claudePath')}
-          {toolRow('gh', 'GitHub CLI', form.ghPath, 'gh', 'Leave empty to use "gh" from your PATH. Test checks that you are logged in to the GitHub below.', 'ghPath')}
-          <Field label="GitHub host" hint="For GitHub Enterprise, your company's GitHub, like github.example.com. Leave empty for github.com. Log in once with: gh auth login --hostname <host>">
-            <input className={input} value={form.githubHost} placeholder="github.com" onChange={(e) => set({ githubHost: e.target.value })} />
-          </Field>
         </CardBody>
       </Card>
 
@@ -358,7 +375,7 @@ export function SettingsView() {
                     {r.repo.trim()}
                   </label>
                 ))}
-                {!form.rows.some((r) => r.repo.trim()) && <p className="text-sm text-muted-foreground">Add a repository at the top of this page first.</p>}
+                {!form.rows.some((r) => r.repo.trim()) && <p className="text-sm text-muted-foreground">Add a repository above first.</p>}
               </fieldset>
             </div>
           ))}

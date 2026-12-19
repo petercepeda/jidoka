@@ -558,16 +558,23 @@ app.whenReady().then(async () => {
     ].filter(Boolean).join(' ');
     return { ok: true, jiraToken: tokenState, ...(note ? { note } : {}) };
   });
-  ipcMain.handle(IPC.pickFolder, async (e, title: string) => {
+  let lastPickedIn: string | undefined;
+  ipcMain.handle(IPC.pickFolder, async (e, title: string, current?: string, other?: string) => {
     const win = BrowserWindow.fromWebContents(e.sender);
-    const r = await (win ? dialog.showOpenDialog(win, { title, properties: ['openDirectory', 'createDirectory'] }) : dialog.showOpenDialog({ title, properties: ['openDirectory', 'createDirectory'] }));
-    return r.canceled ? undefined : r.filePaths[0];
+    // Clones usually sit side by side, so the folder around the last one is the likely place for the next.
+    const beside = (p?: string) => (typeof p === 'string' && p ? path.dirname(expandHome(p, os.homedir())) : undefined);
+    const defaultPath = [beside(current), lastPickedIn, beside(other)].find((p) => p && path.isAbsolute(p) && fs.existsSync(p));
+    const options: Electron.OpenDialogOptions = { title, properties: ['openDirectory', 'createDirectory'], ...(defaultPath ? { defaultPath } : {}) };
+    const r = await (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options));
+    const picked = r.canceled ? undefined : r.filePaths[0];
+    if (picked) lastPickedIn = path.dirname(picked);
+    return picked;
   });
-  ipcMain.handle(IPC.checkPath, (_e, typed: string) => {
+  ipcMain.handle(IPC.checkPath, (_e, typed: string, typedHost?: string) => {
     const p = expandHome(String(typed), os.homedir());
     const isGitRepo = !!p && fs.existsSync(path.join(p, '.git'));
     let repo: string | undefined;
-    try { if (isGitRepo) repo = cloneRepo(fs.readFileSync(path.join(p, '.git', 'config'), 'utf8'), getCtx().settings.githubHost); } catch { /* a worktree or an unreadable config names nothing */ }
+    try { if (isGitRepo) repo = cloneRepo(fs.readFileSync(path.join(p, '.git', 'config'), 'utf8'), (typeof typedHost === 'string' ? githubHostOf(typedHost) : getCtx().settings.githubHost) ?? undefined); } catch { /* a worktree or an unreadable config names nothing */ }
     return { exists: !!p && fs.existsSync(p), isGitRepo, ...(repo ? { repo } : {}) };
   });
   ipcMain.handle(IPC.findClones, async (_e, typedHost?: string) => {
@@ -585,7 +592,7 @@ app.whenReady().then(async () => {
     });
     // Saved with ~, as Settings keeps paths, so the file still works on another computer.
     const tilde = (p: string) => (p.startsWith(home + path.sep) ? `~${p.slice(home.length)}` : p);
-    return { host: host ?? 'github.com', complete: r.complete, clones: r.clones.map((c) => ({ repo: c.repo, path: tilde(c.path) })) };
+    return { host: host ?? 'github.com', home, complete: r.complete, clones: r.clones.map((c) => ({ repo: c.repo, path: tilde(c.path) })) };
   });
   ipcMain.handle(IPC.testTool, async (_e, tool: 'claude' | 'gh', bin: string, typedHost?: string) => {
     const name = expandHome(bin.trim(), os.homedir()) || (tool === 'claude' ? getCtx().settings.claudePath : getCtx().settings.ghPath) || tool;
