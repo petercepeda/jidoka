@@ -1,8 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { SqliteStore } from '../src/store.js';
 import type { Run } from '../src/model.js';
 import { FakeTicketProvider } from '../src/tickets.js';
+import { seedWork } from './fixtures/sample-work.js';
 
 const now = '2026-01-01T00:00:00.000Z';
 
@@ -109,4 +114,32 @@ test('the fake ticket provider skips nothing and fails on demand, for exercising
   assert.equal((await p.createSubtask('APP-1', 'a', '')).ok, true);
   assert.equal((await p.createSubtask('APP-1', 'b', '')).ok, false);
   assert.deepEqual(await p.listSubtaskTitles('APP-1'), ['a']);
+});
+
+test('opening an older store clears the sample work it was loaded with, and nothing else', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jidoka-store-'));
+  const file = path.join(dir, 'jidoka.db');
+  try {
+    const old = SqliteStore.open(file);
+    seedWork(old);
+    // Real work that looks like sample work: the same kind of key, and the same kind of titles.
+    old.createWorkItem({ id: 'wi_real', title: 'Add CSV export to the reports page', ticket: { provider: 'jira', key: 'DEMO-101' }, createdAt: now });
+    old.insertRun(run({ id: 'run_real', workItemId: 'wi_real' }));
+    old.insertDraft({ id: 'dr_real', workItemId: 'wi_real', runId: 'run_real', kind: 'note', body: 'x', status: 'draft', createdAt: now });
+    old.insertRun(run({ id: 'run_on_sample', workItemId: 'w2' }));
+    old.close();
+    const db = new DatabaseSync(file);
+    db.exec('DELETE FROM schema_version WHERE version > 4');
+    db.close();
+
+    const store = SqliteStore.open(file);
+    assert.deepEqual(store.listWorkItems().map((w) => w.id).sort(), ['w2', 'wi_real'], 'a sample item with a run of its own is kept');
+    assert.deepEqual(store.listRuns().map((r) => r.id).sort(), ['r3', 'run_on_sample', 'run_real']);
+    assert.equal(store.getDraft('d1'), undefined);
+    assert.equal(store.getDraft('dr_real')?.body, 'x');
+    store.close();
+    const again = SqliteStore.open(file);
+    assert.equal(again.listWorkItems().length, 2);
+    again.close();
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

@@ -90,6 +90,19 @@ const MIGRATIONS: string[] = [
   `ALTER TABLE runs ADD COLUMN opened_at TEXT;`,
   // 4: the last look at each work item's pull request, as JSON: it is only ever read and replaced whole
   `CREATE TABLE pr_watches (work_item_id TEXT PRIMARY KEY REFERENCES work_items(id), body TEXT NOT NULL);`,
+  // 5: clear the sample work older versions could load. Only that feature ever used the provider 'demo', and it gave its
+  // rows these fixed ids, where real ones are generated. An item that anything else hangs off is kept whole.
+  `
+  CREATE TEMP TABLE sample_items AS SELECT id FROM work_items w
+    WHERE ticket_provider = 'demo' AND id IN ('w1','w2','w3','w4','w5','w6','w7')
+      AND NOT EXISTS (SELECT 1 FROM runs WHERE work_item_id = w.id AND id NOT IN ('r1','r2','r3','r4','r5','r6','r7','r8','r9'))
+      AND NOT EXISTS (SELECT 1 FROM drafts WHERE work_item_id = w.id AND id NOT IN ('d1','d2'));
+  DELETE FROM pr_watches WHERE work_item_id IN (SELECT id FROM sample_items);
+  DELETE FROM drafts WHERE work_item_id IN (SELECT id FROM sample_items);
+  DELETE FROM runs WHERE work_item_id IN (SELECT id FROM sample_items);
+  DELETE FROM work_items WHERE id IN (SELECT id FROM sample_items);
+  DROP TABLE sample_items;
+  `,
 ];
 
 type Row = Record<string, unknown>;
