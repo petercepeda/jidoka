@@ -92,6 +92,8 @@ test('opening a pull request is always a draft, sends the body on stdin, and rea
   assert.deepEqual(r, { ok: true, ref: { repo: 'acme/widgets', number: 12, url: 'https://github.com/acme/widgets/pull/12' } });
   assert.ok(calls[0]!.args.includes('--draft'));
   assert.equal(calls[0]!.input, 'Closes #7');
+  const enterprise = await new GitHubForge(async () => ({ code: 0, stdout: 'https://github.example.com/acme/widgets/pull/12\n', stderr: '' })).openPullRequest('acme/widgets', { head: 'h', base: 'b', title: 't', body: '' });
+  assert.deepEqual(enterprise, { ok: true, ref: { repo: 'acme/widgets', number: 12, url: 'https://github.example.com/acme/widgets/pull/12' } }, 'a pull request on GitHub Enterprise is recognised too');
   const failed = await new GitHubForge(async () => ({ code: 1, stdout: '', stderr: 'a pull request already exists' })).openPullRequest('a/b', { head: 'h', base: 'b', title: 't', body: '' });
   assert.ok(!failed.ok && /already exists/.test(failed.error));
 });

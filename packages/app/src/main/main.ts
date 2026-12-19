@@ -615,10 +615,10 @@ app.whenReady().then(async () => {
       const urls = [...new Set(runs.filter((r) => r.status !== 'running' && r.prUrl).map((r) => r.prUrl!))];
       const prStates = new Map<string, 'merged' | 'closed' | 'open'>();
       await Promise.all(urls.map(async (url) => {
-        const m = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/.exec(url);
-        if (!m) return;
+        const ref = parsePullRequestRef(url, githubHost());
+        if (!ref) return;
         try {
-          const result = await forge.getPullRequest({ repo: m[1]!, number: Number(m[2]), url });
+          const result = await forge.getPullRequest(ref);
           if (result.kind === 'found') prStates.set(url, result.value.state);
         } catch { /* skip; run may still qualify by age */ }
       }));

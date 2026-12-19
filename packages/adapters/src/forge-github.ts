@@ -214,7 +214,7 @@ export class GitHubForge implements Forge {
     const r = await this.gh(['pr', 'create', '--repo', repo, '--head', o.head, '--base', o.base, '--title', o.title, '--body-file', '-', '--draft'], { input: o.body });
     if (r.code !== 0) return { ok: false, error: r.stderr.trim().slice(0, 300) || 'gh pr create failed' };
     const url = r.stdout.trim().split(/\s+/).pop() ?? '';
-    const m = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/.exec(url);
+    const m = /^https:\/\/[^/\s]+\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/.exec(url); // gh's own answer, so it is on the GitHub it was pointed at
     return m ? { ok: true, ref: { repo: m[1]!, number: Number(m[2]), url } } : { ok: false, error: `The pull request may have been created, but its address could not be read from: ${r.stdout.trim().slice(0, 200)}` };
   }
 
