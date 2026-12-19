@@ -11,6 +11,7 @@ import type { CommentPreview, CommentResult, FindingsView } from '@jidoka/core/s
 export type { CommentPreview, SplitPreview, TicketUpdatePreview };
 import type { HistoryRow } from '@jidoka/core/history';
 import type { BuildPlan } from '@jidoka/core/plan';
+import type { NamedFile } from '@jidoka/core/products';
 import type { Decision, RefinementView } from '@jidoka/core/refinement';
 
 import type { RunKind, RunStatus } from '@jidoka/core/model';
@@ -19,9 +20,17 @@ import type { RunKind, RunStatus } from '@jidoka/core/model';
 export interface AuditView {
   readiness: { score?: number; grade?: 'ready' | 'needs_pass' | 'not_ready'; label?: string };
   hygiene: { score?: number; grade?: 'ready' | 'needs_pass' | 'not_ready'; label?: string };
-  /** What to add to make it ready, from the failed readiness checks. */
-  asks: { title: string; asks: string; detail?: string }[];
+  /** What to add to make it ready, from the failed readiness checks, the weightiest first. */
+  asks: AskView[];
+  /** The failed hygiene checks. They never stop a build (G1). */
+  gaps: AskView[];
+  /** The files it names and where each was found. */
+  files?: NamedFile[];
+  /** It names files, but they were not looked up, and why (G3). */
+  filesUnchecked?: string;
 }
+/** `why` is the practice the check comes from (G4). */
+export interface AskView { title: string; asks: string; why: string; detail?: string }
 export interface TicketView { key: string; title: string; description: string; url?: string; labels: string[]; audit?: AuditView; /** The configured product it belongs to, and that product's repositories. */ product?: { name: string; repos: string[] }; error?: string }
 export interface BuildView { runId: string; status: RunStatus; startedAt: string; branch?: string; prUrl?: string; /** What happened after the run, in words. */ note?: string }
 /** A run that is working now, of any kind, so a review in progress is not mistaken for the build. */
@@ -93,8 +102,10 @@ export interface Candidate {
   workItemId?: string;
 }
 /** One open ticket in the backlog, with its scores. */
-export interface BacklogRow extends AuditView { key: string; title: string; url?: string; status?: string; assignee?: string }
-export type BacklogView = { ok: true; items: BacklogRow[]; /** Epics, which hold work and are not work themselves. */ skipped: number; /** The limit was reached, so there may be others. */ more: boolean } | { ok: false; error: string };
+export interface BacklogRow extends AuditView { key: string; title: string; url?: string; type?: string; status?: string; assignee?: string; product?: string }
+/** The source that stands for every product and project, or every repository when there is no Jira. */
+export const EVERYTHING = 'everything';
+export type BacklogView = { ok: true; items: BacklogRow[]; /** Epics, which hold work and are not work themselves. */ skipped: number; /** Sources whose limit was reached, so they may hold others. */ more: string[]; /** Sources that could not be read. */ failed: { label: string; error: string }[] } | { ok: false; error: string };
 export type AddResult = { ok: true; kind: 'issue' | 'review'; workItemId?: string; notes: string[] } | { ok: false; error: string };
 
 import type { CheckoutCandidate, CleanupResult } from '@jidoka/adapters';

@@ -3,9 +3,9 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, refinementText, refinementView, previewTicketUpdate, updateTicket, createSplit, editPiece, previewSplit, splitView, editFindings, findingsText, findingsView, postComment, previewComment, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, gather, PrWatcher, runNotice, buildInbox, buildToContinue, normalizeSettings, cloneRepo, githubHostOf, githubLinkHost, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Notice, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
+import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, refinementText, refinementView, previewTicketUpdate, updateTicket, createSplit, editPiece, previewSplit, splitView, editFindings, findingsText, findingsView, postComment, previewComment, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, locatePaths, namedFiles, joinSources, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, gather, PrWatcher, runNotice, buildInbox, buildToContinue, normalizeSettings, cloneRepo, githubHostOf, githubLinkHost, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Notice, type Settings, type Store, type SourceResult, type Ticket, type TicketSourceChoice, TicketRouter } from '@jidoka/core';
 import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, handedOn, httpFetch, loginPath, findClones, readTail, spawnProcess, trackedFiles } from '@jidoka/adapters';
-import { IPC, type AddResult, type Candidate, type AuditView, type BacklogRow, type BacklogView, type BuildView, type CheckoutCandidate, type JiraFields, type JiraTokenState, type RefineChanges, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
+import { EVERYTHING, IPC, type AddResult, type Candidate, type AuditView, type BacklogRow, type BacklogView, type BuildView, type CheckoutCandidate, type JiraFields, type JiraTokenState, type RefineChanges, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
 
 // The installed app keeps its data where the one run from source does, so settings, history and the Jira token carry over.
 if (app.isPackaged) app.setPath('userData', path.join(app.getPath('appData'), '@jidoka', 'app'));
@@ -162,31 +162,47 @@ const repoFiles = async (): Promise<RepoFiles> => new Map(await Promise.all(Obje
 async function scoreTicket(t: Ticket, files: () => Promise<RepoFiles>): Promise<{ audit: AuditView; product?: NonNullable<TicketView['product']> }> {
   const products = productsForTicket(getCtx().settings.products, t);
   const repos = [...new Set(products.flatMap((p) => p.repos))];
-  const check = repos.length > 0 && namedPaths(`${t.title}\n${t.description}`).length > 0 ? await files() : undefined;
+  const text = `${t.title}\n${t.description}`;
+  const named = namedPaths(text);
+  const check = repos.length > 0 && named.length > 0 ? await files() : undefined;
   const a = auditTicket(t, RUBRIC, check ? { resolvePaths: (p) => resolveNamedPaths(p, repos, check) } : {});
+  const located = check && locatePaths(named, repos, check);
+  const failed = (dimension: 'readiness' | 'hygiene') => a.results.filter((r) => r.dimension === dimension && r.status === 'fail').sort((x, y) => y.weight - x.weight)
+    .map((r) => ({ title: r.title, asks: r.asks, why: r.convention, ...(r.detail ? { detail: r.detail } : {}) }));
   const audit: AuditView = {
     readiness: { ...(a.readiness.score !== undefined ? { score: a.readiness.score } : {}), ...(a.readiness.grade ? { grade: a.readiness.grade, label: GRADE_LABELS.readiness[a.readiness.grade] } : {}) },
     hygiene: { ...(a.hygiene.score !== undefined ? { score: a.hygiene.score } : {}), ...(a.hygiene.grade ? { grade: a.hygiene.grade, label: GRADE_LABELS.hygiene[a.hygiene.grade] } : {}) },
-    asks: a.results.filter((r) => r.dimension === 'readiness' && r.status === 'fail').map((r) => ({ title: r.title, asks: r.asks, ...(r.detail ? { detail: r.detail } : {}) })),
+    asks: failed('readiness'), gaps: failed('hygiene'), ...(located ? { files: namedFiles(text, located) } : {}),
+    ...(named.length && !located ? { filesUnchecked: repos.length ? 'one of your repositories could not be read' : 'it is in none of your products' } : {}),
   };
   return { audit, ...(products.length ? { product: { name: products.map((p) => p.name).join(' + '), repos } } : {}) };
 }
 
-/** The open tickets of one product, Jira project or configured repository, scored. */
+/** The open tickets of one product, Jira project or configured repository, or of all of them, scored. */
 async function listBacklog(id: string): Promise<BacklogView> {
   const c = getCtx();
-  const source = ticketSources(c.settings).find((s) => s.id === id) ?? (Object.hasOwn(c.settings.repos, id) ? { project: id } : undefined);
-  if (!source) return { ok: false, error: 'Choose one of your products, projects or repositories.' };
-  try {
-    const all = await c.tickets.searchBacklog({ project: source.project, ...('components' in source && source.components ? { components: source.components } : {}), limit: 100 });
-    const { kept, skipped } = skipContainers(all);
-    let files: Promise<RepoFiles> | undefined;
+  const tracker: TicketSourceChoice[] = ticketSources(c.settings);
+  const repos: TicketSourceChoice[] = Object.keys(c.settings.repos).sort().map((r) => ({ id: r, label: r, project: r }));
+  const sources = id === EVERYTHING ? (tracker.length ? tracker : repos) : [...tracker, ...repos].filter((s) => s.id === id);
+  if (!sources.length) return { ok: false, error: 'Choose one of your products, projects or repositories.' };
+  let files: Promise<RepoFiles> | undefined;
+  const read = async (source: TicketSourceChoice): Promise<SourceResult<BacklogRow>> => {
+    const all = await c.tickets.searchBacklog({ project: source.project, ...(source.components ? { components: source.components } : {}), limit: 100 });
+    const { kept } = skipContainers(all);
     const items = await Promise.all(kept.map(async (t): Promise<BacklogRow> => {
-      const { audit } = await scoreTicket(t, () => (files ??= repoFiles()));
-      return { key: t.key, title: t.title, ...audit, ...(t.url ? { url: t.url } : {}), ...(t.status ? { status: t.status } : {}), ...(t.assignee ? { assignee: t.assignee } : {}) };
+      const { audit, product } = await scoreTicket(t, () => (files ??= repoFiles()));
+      return { key: t.key, title: t.title, ...audit, ...(t.url ? { url: t.url } : {}), ...(t.typeLabel ? { type: t.typeLabel } : {}), ...(t.status ? { status: t.status } : {}), ...(t.assignee ? { assignee: t.assignee } : {}), ...(product ? { product: product.name } : {}) };
     }));
-    return { ok: true, items, skipped, more: all.length >= 100 };
-  } catch (e) { return { ok: false, error: `Could not list the open tickets: ${(e as Error).message}` }; }
+    return { label: source.label, items, skipped: all.filter((t) => !kept.includes(t)).map((t) => t.key), more: all.length >= 100 };
+  };
+  const results: SourceResult<BacklogRow>[] = [];
+  // A few at a time: listing a repository starts a program.
+  for (let i = 0; i < sources.length; i += 4) {
+    results.push(...await Promise.all(sources.slice(i, i + 4).map((s) => read(s).catch((e: unknown) => ({ label: s.label, error: e instanceof Error ? e.message : String(e) })))));
+  }
+  const joined = joinSources(results);
+  if (joined.failed.length === sources.length) return { ok: false, error: `Could not list the open tickets: ${[...new Set(joined.failed.map((f) => f.error))].join(' ')}` };
+  return { ok: true, ...joined };
 }
 
 /** Reads the ticket live (briefly cached) and scores it. A failed read says so; it never looks like an empty ticket. */

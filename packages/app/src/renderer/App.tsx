@@ -14,6 +14,7 @@ import { SettingsView } from '@/components/settings-view';
 
 type View = 'inbox' | 'backlog' | 'settings';
 type Filter = 'all' | Attention;
+const NO_ROWS: InboxRow[] = [];
 const FILTERS: Filter[] = ['all', 'needs_decision', 'running', 'failed'];
 
 export function App() {
@@ -51,7 +52,8 @@ export function App() {
     void load(api.inbox());
   };
   const openItem = (id: string) => { setView('inbox'); setFilter('all'); setRepoFilter('all'); setSelected(id); };
-  const inInbox = useMemo(() => new Map((rows ?? []).flatMap((r) => (r.ticketKey ? [[r.ticketKey, r.id] as const] : []))), [rows]);
+  /** The inbox is read first, so a ticket the backlog just added is there to show. */
+  const openFromBacklog = async (id: string) => { await load(api.inbox()); openItem(id); };
   const changeRepo = (v: string) => { setRepoFilter(v); setPref('repoFilter', v); };
 
   const repoList = useMemo(() => [...new Set((rows ?? []).map((r) => repoOf(r.ticketKey)).filter((x): x is string => !!x))].sort(), [rows]);
@@ -79,7 +81,7 @@ export function App() {
         {navButton('backlog', 'Backlog', ListOrdered)}
         {navButton('settings', 'Settings', SettingsIcon, 'mt-auto')}
       </nav>
-      {backlogSeen && <main hidden={view !== 'backlog'} className="min-w-0 flex-1 overflow-y-auto"><BacklogView active={view === 'backlog'} inInbox={inInbox} onOpen={openItem} onOpenSettings={() => setView('settings')} /></main>}
+      {backlogSeen && <main hidden={view !== 'backlog'} className="min-w-0 flex-1 overflow-y-auto"><BacklogView active={view === 'backlog'} inbox={rows ?? NO_ROWS} onOpen={openFromBacklog} onOpenSettings={() => setView('settings')} /></main>}
       {view === 'settings' ? <main className="min-w-0 flex-1 overflow-y-auto"><SettingsView /></main> : view === 'inbox' && <>
       <aside className="flex w-[400px] shrink-0 flex-col border-r border-border bg-card/40">
         <div className="flex items-center gap-2 px-4 pt-4">

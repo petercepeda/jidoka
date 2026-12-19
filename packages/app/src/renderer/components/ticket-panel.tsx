@@ -74,7 +74,6 @@ export function TicketPanel({ view, refresh }: { view: WorkItemView; refresh: ()
                   {a?.readiness.grade && a.readiness.score !== undefined
                     ? <Badge tone={GRADE_TONE[a.readiness.grade]}>{a.readiness.label} · {Math.round(a.readiness.score)}</Badge>
                     : <Badge>Not enough to score</Badge>}
-                  {a?.hygiene.score !== undefined && <span className="text-xs text-muted-foreground">Tidiness {Math.round(a.hygiene.score)}</span>}
                   {t.product && <Badge>{t.product.name}</Badge>}
                   {t.labels.map((l) => <Badge key={l} className="font-mono">{l}</Badge>)}
                 </div>
