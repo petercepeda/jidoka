@@ -10,7 +10,6 @@ export * from './prompts/index.js';
 export * from './tickets-ops.js';
 export * from './agent.js';
 export * from './inbox.js';
-export * from './demo.js';
 export * from './review.js';
 export * from './run-service.js';
 export * from './settings.js';

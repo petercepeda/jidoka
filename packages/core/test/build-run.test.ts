@@ -250,7 +250,6 @@ test('a GitHub issue is built in its own repository, whatever else is asked for'
   const r = await t.svc.startBuild(imp.ok ? imp.workItemId : '', { repo: 'acme/other' }); assert.ok(r.ok); await r.done;
   assert.equal(t.prepared[0]!.repo, 'acme/widgets');
 });
-test('sample items and reviewed pull requests do not become buildable because Jira exists', () => {
-  assert.ok(!isIssueItem({ ticket: { provider: 'demo', key: 'DEMO-101' } }));
+test('reviewed pull requests do not become buildable because Jira exists', () => {
   assert.ok(!isIssueItem({ ticket: { provider: 'github', key: 'acme/widgets#3', url: 'https://github.com/acme/widgets/pull/3' } }));
 });

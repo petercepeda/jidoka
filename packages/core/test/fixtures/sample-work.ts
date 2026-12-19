@@ -1,9 +1,9 @@
-import type { Draft, Run, WorkItem } from './model.js';
-import type { Store } from './store.js';
-import { serializeReview, type ReviewDraftContent } from './review.js';
+import type { Draft, Run, WorkItem } from '../../src/model.js';
+import type { Store } from '../../src/store.js';
+import { serializeReview, type ReviewDraftContent } from '../../src/review.js';
 
-/** Synthetic sample data, so the app has something to show before it is connected to anything. Times are relative to `now` so it always looks recent. */
-export function demoData(now = new Date()): { workItems: WorkItem[]; runs: Run[]; drafts: Draft[] } {
+/** Invented work in every state the inbox shows. Times are relative to `now`. */
+export function sampleWork(now = new Date()): { workItems: WorkItem[]; runs: Run[]; drafts: Draft[] } {
   const at = (minsAgo: number) => new Date(now.getTime() - minsAgo * 60_000).toISOString();
   const wi = (n: number, title: string, minsAgo: number, planState: WorkItem['planState'] = 'none'): WorkItem => ({ id: `w${n}`, title, ticket: { provider: 'demo', key: `DEMO-${100 + n}` }, planState, createdAt: at(minsAgo) });
   const run = (id: string, w: number, kind: Run['kind'], status: Run['status'], minsAgo: number, cost?: number, extra: Partial<Run> = {}): Run => ({
@@ -76,17 +76,12 @@ export function demoData(now = new Date()): { workItems: WorkItem[]; runs: Run[]
   return { workItems, runs, drafts };
 }
 
-export function seedDemo(store: Store): void {
-  const d = demoData();
+/** Puts the same work in a store. */
+export function seedWork(store: Store, now?: Date): void {
+  const d = sampleWork(now);
   store.transaction(() => {
-    for (const w of d.workItems) if (!store.getWorkItem(w.id)) store.createWorkItem({ ...w });
-    for (const r of d.runs) if (!store.getRun(r.id)) store.insertRun(r);
+    for (const w of d.workItems) store.createWorkItem({ ...w });
+    for (const r of d.runs) store.insertRun(r);
     for (const x of d.drafts) store.insertDraft(x);
   });
-}
-
-/** True only when every work item in the store is sample data, so a reset can never touch real work. */
-export function isSampleOnly(store: Store): boolean {
-  const items = store.listWorkItems();
-  return items.length > 0 && items.every((w) => w.ticket?.provider === 'demo');
 }

@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SqliteStore, buildInbox, demoData, isSampleOnly, seedDemo } from '../src/index.js';
+import { SqliteStore, buildInbox } from '../src/index.js';
+import { sampleWork, seedWork } from './fixtures/sample-work.js';
 
 const NOW = new Date('2026-01-12T15:00:00Z');
-const rows = () => buildInbox(demoData(NOW));
+const rows = () => buildInbox(sampleWork(NOW));
 const row = (id: string) => rows().find((r) => r.id === id)!;
 
 test('the inbox puts what needs you first, then failures, then running, idle and done', () => {
@@ -21,7 +22,7 @@ test('each state says why it is where it is', () => {
   assert.equal(row('w7').attention, 'idle');
 });
 test('a running run outranks pending drafts, so the row is not shown as waiting on you mid-run', () => {
-  const d = demoData(NOW);
+  const d = sampleWork(NOW);
   d.runs.push({ id: 'rx', workItemId: 'w1', kind: 'fix_checks', status: 'running', startedAt: '2026-01-12T14:59:00Z' });
   assert.equal(buildInbox(d).find((r) => r.id === 'w1')!.attention, 'running');
 });
@@ -34,19 +35,12 @@ test('usage sums across runs; figures never recorded stay absent, not zero (A4)'
 test('the same data always produces the same inbox', () => {
   assert.deepEqual(rows(), rows());
 });
-test('seedDemo fills a real store and is safe to run twice for items and runs', () => {
+test('the inbox reads the same from a store as from plain data', () => {
   const s = SqliteStore.open(':memory:');
-  seedDemo(s);
-  assert.equal(s.listWorkItems().length, 7);
+  seedWork(s, NOW);
+  const items = s.listWorkItems();
+  assert.equal(items.length, 7);
   assert.equal(s.listRuns().length, 9);
+  assert.deepEqual(buildInbox({ workItems: items, runs: s.listRuns(), drafts: items.flatMap((w) => s.draftsForWorkItem(w.id)) }), rows());
   s.close();
-});
-
-test('isSampleOnly: true for sample data, false when empty or when any real work is present', () => {
-  const s = SqliteStore.open(':memory:');
-  assert.equal(isSampleOnly(s), false, 'an empty store is not "sample"');
-  seedDemo(s);
-  assert.equal(isSampleOnly(s), true);
-  s.createWorkItem({ id: 'real', title: 'Real work', ticket: { provider: 'jira', key: 'ACME-1' }, createdAt: '2026-01-01T00:00:00Z' });
-  assert.equal(isSampleOnly(s), false);
 });

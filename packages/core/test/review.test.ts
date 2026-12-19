@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  DEFAULT_DISCLOSURE, SqliteStore, commentLabel, demoData, deserializeReview, explanationSentences, parseReviewDraft,
-  reviewDraftViews, seedDemo, sendReviewDraft, serializeReview, toPendingReview, withDisclosure, type Forge,
+  DEFAULT_DISCLOSURE, SqliteStore, commentLabel, deserializeReview, explanationSentences, parseReviewDraft,
+  reviewDraftViews, sendReviewDraft, serializeReview, toPendingReview, withDisclosure, type Forge,
 } from '../src/index.js';
+import { sampleWork, seedWork } from './fixtures/sample-work.js';
 
 const msg = (comments: unknown[], summary = 'Looks fine.') =>
   'BRIEFING: what it does.\n\n```jidoka-review\n' + JSON.stringify({ summary, comments }) + '\n```';
@@ -76,7 +77,7 @@ test('serialize round-trips; garbage is unreadable, not a crash', () => {
 
 function setup(result: Awaited<ReturnType<Forge['createPendingReview']>> = { ok: true }) {
   const store = SqliteStore.open(':memory:');
-  seedDemo(store);
+  seedWork(store);
   const calls: { summary: string; comments: unknown[] }[] = [];
   const forge: Pick<Forge, 'createPendingReview'> = { createPendingReview: async (_r, summary, comments) => { calls.push({ summary, comments }); return result; } };
   return { store, forge, calls };
@@ -119,7 +120,7 @@ test('send: refuses with nothing to say, a missing PR link, or an unknown draft'
   assert.match((await sendReviewDraft({ store, forge }, 'nope') as { error: string }).error, /no longer exists/);
 });
 test('views: only open or pending review drafts; unreadable ones are flagged, not hidden', () => {
-  const d = demoData().drafts;
+  const d = sampleWork().drafts;
   assert.equal(reviewDraftViews(d).length, 2);
   const bad = reviewDraftViews([{ ...d[0]!, body: 'garbage' }]);
   assert.equal(bad[0]!.unreadable, true);
@@ -127,7 +128,7 @@ test('views: only open or pending review drafts; unreadable ones are flagged, no
 });
 test('store: only a draft still open can be edited', () => {
   const s = SqliteStore.open(':memory:');
-  seedDemo(s);
+  seedWork(s);
   s.updateDraftBody('d1', 'new');
   assert.equal(s.getDraft('d1')!.body, 'new');
   s.setDraftStatus('d1', 'pending_on_host');
@@ -161,8 +162,8 @@ test('risk snapshot carries the counted facts so the grade can be checked', asyn
   const s = riskSnapshot(gradeRisk([{ path: 'src/a.ts', additions: 5, deletions: 1 }], list));
   assert.deepEqual(s.facts, { filesChanged: 1, linesChanged: 6, testFilesChanged: 0, sourceFilesChanged: 1 });
 });
-test('demo drafts carry an overview and risk facts', () => {
-  for (const d of demoData().drafts) {
+test('an overview and risk facts survive being kept in a draft', () => {
+  for (const d of sampleWork().drafts) {
     const c = deserializeReview(d.body)!;
     assert.ok(c.overview && c.overview.parts.length >= 2);
     assert.ok(c.risk?.facts);

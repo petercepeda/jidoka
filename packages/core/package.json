@@ -12,7 +12,6 @@
   "exports": {
     ".": "./src/index.ts",
     "./inbox": "./src/inbox.ts",
-    "./demo": "./src/demo.ts",
     "./review": "./src/review.ts",
     "./settings": "./src/settings.ts",
     "./prompts": "./src/prompts/shared.ts",
