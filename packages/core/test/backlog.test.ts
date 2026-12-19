@@ -21,6 +21,10 @@ test('what needs work starts with the nearly ready and ends with what could not 
 test('waiting tickets keep the order the inbox gives them', () => {
   assert.deepEqual(shape(groupBacklog([t(1, 90), t(2, 90)], [row(2, 'needs_decision'), row(1, 'failed')])), [['waiting', '2,1']]);
 });
+test('tickets a batch has yet to reach count as being worked on, after the running ones and in the order of the queue', () => {
+  const g = groupBacklog([t(1, 90), t(2, 20), t(3, 50), t(4, 90)], [row(4, 'running'), row(2, 'failed')], ['DEMO-3', 'DEMO-2']);
+  assert.deepEqual(shape(g), [['running', '4,3,2'], ['ready', '1']]);
+});
 
 test('search finds every word, in any order, across key, title, person and product', () => {
   const list = [t(1, 90, { assignee: 'Sam Lee', product: 'Shop' }), t(12, 90, { product: 'Reports' })];

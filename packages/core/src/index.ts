@@ -24,6 +24,7 @@ export * from './ticket-keys.js';
 export * from './ticket-router.js';
 export * from './products.js';
 export * from './backlog.js';
+export * from './run-queue.js';
 export * from './plan.js';
 export * from './check-fixes.js';
 export * from './pr-watch.js';

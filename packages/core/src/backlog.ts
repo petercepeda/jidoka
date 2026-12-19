@@ -8,7 +8,8 @@ export const BACKLOG_GROUPS: readonly BacklogGroup[] = ['waiting', 'running', 'r
 
 type Listed = { key: string; readiness: { score?: number; grade?: Grade } };
 
-function groupOf(t: Listed, row: InboxRow | undefined): BacklogGroup {
+function groupOf(t: Listed, row: InboxRow | undefined, queued: boolean): BacklogGroup {
+  if (queued) return 'running';
   switch (row?.attention) {
     case 'needs_decision': case 'failed': return 'waiting';
     case 'running': return 'running';
@@ -20,14 +21,15 @@ function groupOf(t: Listed, row: InboxRow | undefined): BacklogGroup {
 
 /**
  * Groups open tickets by what to do next. What Jidoka already did comes from the inbox, so both pages agree.
- * Within the groups that still need building, the most ready come first (G1), so the ones nearly there are at the top.
+ * `queued` are the tickets a batch will get to. Within the groups that still need building, the most ready come first (G1), so the ones nearly there are at the top.
  */
-export function groupBacklog<T extends Listed>(tickets: readonly T[], inbox: readonly InboxRow[]): { group: BacklogGroup; tickets: T[] }[] {
+export function groupBacklog<T extends Listed>(tickets: readonly T[], inbox: readonly InboxRow[], queued: readonly string[] = []): { group: BacklogGroup; tickets: T[] }[] {
   const rows = new Map(inbox.flatMap((r, i) => (r.ticketKey ? [[r.ticketKey, { r, i }] as const] : [])));
-  const place = (t: T) => rows.get(t.key)?.i ?? 0;
+  // What is running comes before what is queued, and a queue keeps its own order.
+  const place = (t: T) => { const q = queued.indexOf(t.key); return q < 0 ? rows.get(t.key)?.i ?? 0 : inbox.length + q; };
   return BACKLOG_GROUPS.map((group) => {
-    const mine = tickets.filter((t) => groupOf(t, rows.get(t.key)?.r) === group);
-    // The others are all in the inbox, and keep its order.
+    const mine = tickets.filter((t) => groupOf(t, rows.get(t.key)?.r, queued.includes(t.key)) === group);
+    // The others are in the inbox, or queued, and keep that order.
     return { group, tickets: group === 'ready' || group === 'needs_work' ? sortByReadiness(mine, 'highest') : mine.sort((a, b) => place(a) - place(b)) };
   }).filter((g) => g.tickets.length > 0);
 }

@@ -24,6 +24,7 @@
     "./ticket-keys": "./src/ticket-keys.ts",
     "./products": "./src/products.ts",
     "./backlog": "./src/backlog.ts",
+    "./run-queue": "./src/run-queue.ts",
     "./scoring": "./src/scoring/audit.ts",
     "./plan": "./src/plan.ts",
     "./check-fixes": "./src/check-fixes.ts",
