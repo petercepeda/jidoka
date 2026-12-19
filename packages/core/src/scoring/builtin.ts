@@ -1,6 +1,6 @@
 import type { Ticket } from '../tickets.js';
 import type { Check, CheckOutcome } from './types.js';
-import { acceptanceCriteria, hasStackTrace, hasErrorText, isAnchored, namedPaths } from './text.js';
+import { acceptanceCriteria, hasStackTrace, hasErrorText, isAnchored, namedPaths, newPaths } from './text.js';
 
 const pass = (detail?: string): CheckOutcome => (detail ? { status: 'pass', detail } : { status: 'pass' });
 const fail = (detail?: string): CheckOutcome => (detail ? { status: 'fail', detail } : { status: 'fail' });
@@ -30,8 +30,11 @@ const anchorsResolve: Check = {
     if (!ctx.resolvePaths) return skip('no repository mapping configured');
     const r = ctx.resolvePaths(paths);
     if (!r) return skip('paths could not be resolved');
-    if (r.missing.length > 0) return fail(`not found: ${r.missing.join(', ')}`);
+    const fresh = newPaths(body(t));
+    const missing = r.missing.filter((p) => !fresh.has(p));
+    if (missing.length > 0) return fail(`not found: ${missing.join(', ')}`);
     if (r.onlyElsewhere.length > 0) return fail(`only in another repository: ${r.onlyElsewhere.join(', ')}`);
+    if (r.missing.length === paths.length) return skip('every file named is one to create'); // nothing here could be looked up (G3)
     return pass();
   },
 };

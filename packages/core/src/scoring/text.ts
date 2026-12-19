@@ -17,6 +17,23 @@ export function namedPaths(text: string): string[] {
   return [...found];
 }
 
+const MAKES = /\b(?:create|creates|creating|add|adds|adding|introduce|introduces|introducing|new)(?:\s+(?:an?|the|new|unit|files?|modules?|tests?|class|component|script|called|named|in|at))*\s*[`'"(]*$/i;
+const IS_NEW = /^[`'")]*\s*(?:\((?:a )?new\b|\(to be (?:created|added)\b|,\s*(?:an?|the)\s+new\b)/i;
+
+/**
+ * Paths the ticket says are to be created, so their absence is the work and not a mistake. Only wording right beside
+ * the path counts: "add logging to x.ts" still names a file that should exist.
+ */
+export function newPaths(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const p of namedPaths(text)) {
+    for (let i = text.indexOf(p); i >= 0; i = text.indexOf(p, i + p.length)) {
+      if (MAKES.test(text.slice(Math.max(0, i - 80), i)) || IS_NEW.test(text.slice(i + p.length, i + p.length + 40))) out.add(p);
+    }
+  }
+  return out;
+}
+
 export function hasStackTrace(text: string): boolean {
   return /\bat\s+[\w$.<>]+\s*\(.*:\d+(:\d+)?\)/.test(text) || /Traceback \(most recent call last\)/.test(text) || /^\s+at\s+.+:\d+/m.test(text);
 }
