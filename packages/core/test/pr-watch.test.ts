@@ -82,6 +82,13 @@ test('failing checks move the item to "needs you" and are told once, also across
   assert.equal(t.row().reason, 'Checks are failing');
   assert.deepEqual(await t.make().sweep(), { notices: [], changed: false }, 'a restart remembers what was said');
 });
+test('a pull request the person removed from the inbox is not asked about', async () => {
+  const t = setup(2);
+  t.store.setHidden('w1', true);
+  await t.make().sweep();
+  assert.deepEqual(t.asked, [2]);
+  assert.equal(t.row(1).hidden, true);
+});
 test('what changed while the app was closed is told when it opens', async () => {
   const t = setup();
   await t.make().sweep();

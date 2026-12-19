@@ -33,6 +33,17 @@ test('two work items cannot claim the same ticket, so a ticket has one thread', 
   assert.throws(() => store.createWorkItem({ id: 'w2', title: 'dup', ticket: { provider: 'fake', key: 'APP-1' }, createdAt: now }));
 });
 
+test('a work item can leave the inbox with everything kept, and a run on it brings it back', () => {
+  const { store } = seed();
+  assert.equal('hidden' in store.getWorkItem('w1')!, false);
+  store.insertRun(run({ status: 'complete' }));
+  store.setHidden('w1', true);
+  assert.equal(store.getWorkItem('w1')!.hidden, true);
+  assert.equal(store.runsForWorkItem('w1').length, 1);
+  store.insertRun(run({ id: 'r2' }));
+  assert.equal('hidden' in store.getWorkItem('w1')!, false);
+});
+
 test('plan approval is recorded on the work item, not inferred from a prompt (B3)', () => {
   const { store } = seed();
   store.setPlanState('w1', 'awaiting_approval');
@@ -129,7 +140,7 @@ test('opening an older store clears the sample work it was loaded with, and noth
     old.insertRun(run({ id: 'run_on_sample', workItemId: 'w2' }));
     old.close();
     const db = new DatabaseSync(file);
-    db.exec('DELETE FROM schema_version WHERE version > 4');
+    db.exec('DELETE FROM schema_version WHERE version > 4; ALTER TABLE work_items DROP COLUMN hidden');
     db.close();
 
     const store = SqliteStore.open(file);

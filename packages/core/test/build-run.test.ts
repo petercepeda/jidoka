@@ -210,6 +210,18 @@ test('a Jira ticket becomes one work item that counts as a ticket, with a link b
   const miss = await t.svc.importTicket({ provider: 'jira', key: 'DEMO-99' });
   assert.ok(!miss.ok && /DEMO-99 was not found/.test(miss.error));
 });
+test('looking at a ticket leaves it out of the inbox, adding it puts it in, and looking again does not take it out', async () => {
+  const t = setup();
+  const hidden = () => !!t.store.listWorkItems()[0]!.hidden;
+  const a = await t.svc.importTicket(jiraRef, { look: true });
+  assert.ok(a.ok && hidden());
+  await t.svc.importTicket(jiraRef, { look: true });
+  assert.ok(hidden());
+  const b = await t.svc.importTicket(jiraRef);
+  assert.ok(b.ok && !b.existed && b.workItemId === a.workItemId && !hidden(), 'it was not in the inbox before');
+  await t.svc.importTicket(jiraRef, { look: true });
+  assert.ok(!hidden());
+});
 test('a Jira ticket that moved project is filed under its new key, once', async () => {
   const t = setup();
   t.tickets.tickets.set('OLD-3', jiraTicket); // Jira answers the old key with the moved ticket

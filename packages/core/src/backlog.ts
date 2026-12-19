@@ -11,12 +11,12 @@ type Listed = { key: string; readiness: { score?: number; grade?: Grade } };
 function groupOf(t: Listed, row: InboxRow | undefined, queued: boolean): BacklogGroup {
   if (queued) return 'running';
   switch (row?.attention) {
-    case 'needs_decision': case 'failed': return 'waiting';
+    case 'needs_decision': case 'failed': if (!row.hidden) return 'waiting'; break; // removed from the inbox, it no longer waits for anyone
     case 'running': return 'running';
     case 'done': return 'under_way';
-    // Added, refined or set aside, but not built: how ready the ticket is decides, as if it had never been opened.
-    default: return t.readiness.grade === 'ready' ? 'ready' : 'needs_work';
   }
+  // Looked at, refined or set aside, but not built: how ready the ticket is decides, as if it had never been opened.
+  return t.readiness.grade === 'ready' ? 'ready' : 'needs_work';
 }
 
 /**

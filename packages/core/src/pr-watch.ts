@@ -109,6 +109,7 @@ export class PrWatcher {
     const first = !this.looked;
     const out: SweepResult = { notices: [], changed: false };
     for (const item of store.listWorkItems()) {
+      if (item.hidden) continue; // the person took it off their list, so it is not news
       const ref = this.d.prRef(item.id);
       if (!ref) continue;
       const known = before.get(item.id);

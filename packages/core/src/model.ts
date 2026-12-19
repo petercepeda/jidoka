@@ -69,6 +69,8 @@ export interface WorkItem {
   ticket?: TicketRef;
   planState: PlanState;
   createdAt: string;
+  /** Not in the inbox: only looked at so far, or removed by the person. Everything about it is kept, and a run brings it back. */
+  hidden?: true;
 }
 
 export interface Run {

@@ -30,6 +30,8 @@ export interface InboxRow {
   usage?: Omit<Usage, 'turns'>;
   series: RunPoint[];
   pendingDrafts: number;
+  /** Kept, but not in the inbox. The backlog still needs to know what was done. */
+  hidden?: true;
   /** Changes whenever the pull request was seen to change, so whatever is showing it knows to read it again. */
   prVersion?: string;
   updatedAt: string;
@@ -90,6 +92,7 @@ export function buildInbox(input: InboxInput): InboxRow[] {
       ...(usage ? { usage } : {}),
       series: runs.map((r) => ({ id: r.id, kind: r.kind, status: r.status, startedAt: r.startedAt, ...(r.usage?.costUsd !== undefined ? { costUsd: r.usage.costUsd } : {}), ...(r.usage?.tokensIn !== undefined ? { tokensIn: r.usage.tokensIn } : {}), ...(r.usage?.tokensOut !== undefined ? { tokensOut: r.usage.tokensOut } : {}) })),
       pendingDrafts: waiting.length,
+      ...(item.hidden ? { hidden: true as const } : {}),
       ...(pr ? { prVersion: JSON.stringify(pr) } : {}),
       updatedAt: newest?.startedAt ?? item.createdAt,
     };

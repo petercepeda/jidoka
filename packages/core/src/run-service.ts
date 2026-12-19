@@ -446,22 +446,29 @@ export class RunService {
 
   importIssue(ref: IssueRef): ReturnType<RunService['importTicket']> { return this.importTicket({ provider: GITHUB, key: issueKey(ref), url: ref.url }); }
 
-  /** Reads an issue or ticket, and files it as a work item. Idempotent: the same ticket is one work item (A5). */
-  async importTicket(ref: TicketRef): Promise<{ ok: true; workItemId: string; existed: boolean } | { ok: false; error: string }> {
+  /**
+   * Reads an issue or ticket, and files it as a work item. Idempotent: the same ticket is one work item (A5).
+   * `look` is for opening it without taking it on: a new one stays out of the inbox, and one already here stays where it is.
+   */
+  async importTicket(ref: TicketRef, opts: { look?: boolean } = {}): Promise<{ ok: true; workItemId: string; existed: boolean } | { ok: false; error: string }> {
     const { store, tickets } = this.d;
     if (!tickets) return { ok: false, error: 'No ticket source is connected.' };
     const existing = store.findWorkItemByTicket(ref.provider, ref.key);
-    if (existing) return { ok: true, workItemId: existing.id, existed: true };
+    const known = (w: WorkItem) => {
+      if (w.hidden && !opts.look) { store.setHidden(w.id, false); this.d.onChange?.(); }
+      return { ok: true as const, workItemId: w.id, existed: !w.hidden };
+    };
+    if (existing) return known(existing);
     let ticket;
     try { ticket = await tickets.getTicket(ref.key); } catch (e) { return { ok: false, error: `Could not read ${ref.key}: ${(e as Error).message}` }; }
     if (!ticket) return { ok: false, error: `${ref.key} was not found, or you do not have access to it.` };
     // A Jira ticket that moved project still answers to its old key. It is filed under the one it has now, once.
     const key = ref.provider === JIRA ? ticket.key : ref.key;
     const moved = store.findWorkItemByTicket(ref.provider, key);
-    if (moved) return { ok: true, workItemId: moved.id, existed: true };
+    if (moved) return known(moved);
     const url = ref.url ?? ticket.url;
     const id = newId('wi', this.now());
-    store.createWorkItem({ id, title: ticket.title, ticket: { provider: ref.provider, key, ...(url ? { url } : {}) }, createdAt: this.now().toISOString() });
+    store.createWorkItem({ id, title: ticket.title, ticket: { provider: ref.provider, key, ...(url ? { url } : {}) }, createdAt: this.now().toISOString(), ...(opts.look ? { hidden: true } : {}) });
     this.d.onChange?.();
     return { ok: true, workItemId: id, existed: false };
   }

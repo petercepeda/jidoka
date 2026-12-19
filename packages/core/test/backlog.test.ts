@@ -25,6 +25,11 @@ test('tickets a batch has yet to reach count as being worked on, after the runni
   const g = groupBacklog([t(1, 90), t(2, 20), t(3, 50), t(4, 90)], [row(4, 'running'), row(2, 'failed')], ['DEMO-3', 'DEMO-2']);
   assert.deepEqual(shape(g), [['running', '4,3,2'], ['ready', '1']]);
 });
+test('a ticket removed from the inbox waits for nobody, but one already built is still under way', () => {
+  const off = (n: number, a: Attention) => ({ ...row(n, a), hidden: true as const });
+  const g = groupBacklog([t(1, 90), t(2, 20), t(3, 90), t(4, 90)], [off(1, 'needs_decision'), off(2, 'failed'), off(3, 'done'), off(4, 'idle')]);
+  assert.deepEqual(shape(g), [['ready', '1,4'], ['needs_work', '2'], ['under_way', '3']]);
+});
 
 test('search finds every word, in any order, across key, title, person and product', () => {
   const list = [t(1, 90, { assignee: 'Sam Lee', product: 'Shop' }), t(12, 90, { product: 'Reports' })];

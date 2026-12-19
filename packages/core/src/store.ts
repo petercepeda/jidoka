@@ -8,12 +8,15 @@ import type { Draft, DraftKind, DraftStatus, PlanState, Run, RunKind, RunStatus,
  */
 export interface Store {
   transaction<T>(fn: () => T): T;
-  createWorkItem(input: { id: string; title: string; ticket?: TicketRef; planState?: PlanState; createdAt: string }): WorkItem;
+  createWorkItem(input: { id: string; title: string; ticket?: TicketRef; planState?: PlanState; createdAt: string; hidden?: boolean }): WorkItem;
   getWorkItem(id: string): WorkItem | undefined;
   findWorkItemByTicket(provider: string, key: string): WorkItem | undefined;
   listWorkItems(): WorkItem[];
   setPlanState(id: string, state: PlanState): void;
+  /** Takes a work item out of the inbox, or puts it back. Nothing about it is deleted. */
+  setHidden(id: string, hidden: boolean): void;
 
+  /** Work on an item belongs in the inbox, so this also brings back a hidden one. */
   insertRun(run: Run): void;
   updateRun(id: string, patch: Partial<Omit<Run, 'id' | 'workItemId'>>): Run;
   getRun(id: string): Run | undefined;
@@ -103,6 +106,8 @@ const MIGRATIONS: string[] = [
   DELETE FROM work_items WHERE id IN (SELECT id FROM sample_items);
   DROP TABLE sample_items;
   `,
+  // 6: work items that are kept but not in the inbox
+  `ALTER TABLE work_items ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 type Row = Record<string, unknown>;
@@ -116,6 +121,7 @@ function workItemFrom(r: Row): WorkItem {
     planState: String(r.plan_state) as PlanState,
     createdAt: String(r.created_at),
   };
+  if (r.hidden) item.hidden = true;
   if (r.ticket_provider) {
     item.ticket = { provider: String(r.ticket_provider), key: String(r.ticket_key) };
     const url = s(r.ticket_url);
@@ -225,17 +231,17 @@ export class SqliteStore implements Store {
     }
   }
 
-  createWorkItem(input: { id: string; title: string; ticket?: TicketRef; planState?: PlanState; createdAt: string }): WorkItem {
+  createWorkItem(input: { id: string; title: string; ticket?: TicketRef; planState?: PlanState; createdAt: string; hidden?: boolean }): WorkItem {
     return this.transaction(() => {
       this.db
         .prepare(
-          `INSERT INTO work_items (id, title, ticket_provider, ticket_key, ticket_url, plan_state, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO work_items (id, title, ticket_provider, ticket_key, ticket_url, plan_state, created_at, hidden)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           input.id, input.title,
           input.ticket?.provider ?? null, input.ticket?.key ?? null, input.ticket?.url ?? null,
-          input.planState ?? 'none', input.createdAt,
+          input.planState ?? 'none', input.createdAt, input.hidden ? 1 : 0,
         );
       return this.getWorkItem(input.id)!;
     });
@@ -263,8 +269,15 @@ export class SqliteStore implements Store {
     });
   }
 
+  setHidden(id: string, hidden: boolean): void {
+    this.transaction(() => {
+      this.db.prepare('UPDATE work_items SET hidden = ? WHERE id = ?').run(hidden ? 1 : 0, id);
+    });
+  }
+
   insertRun(run: Run): void {
     this.transaction(() => {
+      this.setHidden(run.workItemId, false);
       this.db
         .prepare(
           `INSERT INTO runs (id, work_item_id, kind, status, reason, started_at, finished_at, exit_code,
