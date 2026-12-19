@@ -35,8 +35,15 @@ export function App() {
     read();
     return api.onChange(read);
   }, [load]);
+  const empty = rows?.length === 0;
+  const [hasRepos, setHasRepos] = useState<boolean>();
+  // Read again each time the empty inbox is shown: the repositories may just have been set up.
+  useEffect(() => {
+    if (empty && view === 'inbox') void api.getSettings().then(({ settings }) => setHasRepos(Object.keys(settings.repos).length > 0));
+  }, [empty, view]);
   useEffect(() => api.onOpenItem((id) => { setShowAdd(false); openItem(id); }), []);
 
+  const openAdd = () => { setShowAdd(true); setAddMsg(undefined); };
   const added = (r: { workItemId?: string; notes: string[] }) => {
     setShowAdd(false); setFilter('all'); setRepoFilter('all'); // so the item just added is not hidden by a filter
     if (r.workItemId) setSelected(r.workItemId);
@@ -79,7 +86,7 @@ export function App() {
           <span className="text-base font-semibold tracking-tight">Inbox</span>
         </div>
         <div className="px-3 pt-3">
-          <Button variant="outline" size="sm" onClick={() => { setShowAdd(true); setAddMsg(undefined); }}><GitPullRequest className="size-4" /> Add an issue or pull request</Button>
+          <Button variant="outline" size="sm" onClick={openAdd}><GitPullRequest className="size-4" /> Add an issue or pull request</Button>
           {addMsg && <p role="status" className="mt-2 text-xs text-muted-foreground">{addMsg}</p>}
           {repoList.length > 1 && (
             <select aria-label="Repository or project" value={activeRepo} onChange={(e) => changeRepo(e.target.value)} className="mt-2 h-8 w-full rounded-lg border border-border bg-muted/50 px-2 text-xs focus-visible:outline-2 focus-visible:outline-primary">
@@ -98,23 +105,23 @@ export function App() {
         <div className="min-h-0 flex-1 overflow-y-auto">
           {error ? <p className="p-4 text-sm text-bad">Could not load work: {error}</p>
             : !rows ? <p className="p-4 text-sm text-muted-foreground">Loading…</p>
-            : rows.length === 0 ? (
+            : empty ? hasRepos !== undefined && (
               <div className="flex flex-col items-start gap-3 p-4 text-sm text-muted-foreground">
-                <p>Nothing here yet. Work items appear as you start tickets and runs.</p>
-                <Button variant="primary" size="sm" onClick={() => void load(api.loadSampleData())}>Load sample data</Button>
+                {hasRepos ? <>
+                  <p>Nothing here yet. Add a ticket to build or a pull request to review.</p>
+                  <Button variant="primary" size="sm" onClick={openAdd}>Add work</Button>
+                </> : <>
+                  <p>Nothing here yet. Start by choosing the repositories you work on.</p>
+                  <Button variant="primary" size="sm" onClick={() => setView('settings')}>Set up repositories</Button>
+                </>}
               </div>
             ) : visible.length === 0 ? <p className="p-4 text-sm text-muted-foreground">Nothing matches this filter.</p>
             : <InboxList rows={visible} selectedId={current?.id} onSelect={setSelected} />}
         </div>
         {stale && <p role="status" className="border-t border-border p-3 text-xs text-muted-foreground">Some pull requests could not be read from GitHub, so what is shown about them may be out of date. <span className="break-words">{stale}</span></p>}
-        {rows && rows.length > 0 && rows.every((r) => r.ticketKey?.startsWith('DEMO-')) && (
-          <div className="border-t border-border p-3">
-            <Button variant="ghost" size="sm" onClick={() => void load(api.resetSampleData())}>Reset sample data</Button>
-          </div>
-        )}
       </aside>
       <main className="min-w-0 flex-1 overflow-y-auto">
-        {current ? <Detail row={current} /> : <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Select a work item</div>}
+        {current ? <Detail row={current} /> : !empty && <div className="flex h-full items-center justify-center text-sm text-muted-foreground">Select a work item</div>}
       </main>
       </>}
       {showAdd && <AddPanel onClose={() => setShowAdd(false)} onDone={added} onOpenItem={(id) => { setShowAdd(false); openItem(id); }} onOpenSettings={() => { setShowAdd(false); setView('settings'); }} />}

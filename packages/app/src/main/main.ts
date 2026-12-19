@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, refinementText, refinementView, previewTicketUpdate, updateTicket, createSplit, editPiece, previewSplit, splitView, editFindings, findingsText, findingsView, postComment, previewComment, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, gather, PrWatcher, runNotice, buildInbox, buildToContinue, isSampleOnly, normalizeSettings, cloneRepo, githubHostOf, githubLinkHost, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, seedDemo, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Notice, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
+import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, refinementText, refinementView, previewTicketUpdate, updateTicket, createSplit, editPiece, previewSplit, splitView, editFindings, findingsText, findingsView, postComment, previewComment, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, gather, PrWatcher, runNotice, buildInbox, buildToContinue, normalizeSettings, cloneRepo, githubHostOf, githubLinkHost, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Notice, type Settings, type Store, type Ticket, TicketRouter } from '@jidoka/core';
 import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, handedOn, httpFetch, loginPath, findClones, readTail, spawnProcess, trackedFiles } from '@jidoka/adapters';
 import { IPC, type AddResult, type Candidate, type AuditView, type BacklogRow, type BacklogView, type BuildView, type CheckoutCandidate, type JiraFields, type JiraTokenState, type RefineChanges, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
 
@@ -90,7 +90,6 @@ let lastWatch = 0;
 async function watchNow() {
   try {
     const st = getStore();
-    if (isSampleOnly(st)) return;
     lastWatch = Date.now();
     watcher ??= new PrWatcher({ store: st, forge: () => getCtx().forge, prRef: (id) => getCtx().service.prRef(id) });
     const r = await watcher.sweep();
@@ -331,7 +330,6 @@ app.whenReady().then(async () => {
   if (!isWin) process.env.PATH = await loginPath(execCommand(process.env.SHELL || '/bin/zsh', 5_000), process.env.PATH ?? '', os.homedir());
   ipcMain.handle(IPC.inbox, () => inbox());
   ipcMain.handle(IPC.watchError, () => watchError);
-  ipcMain.handle(IPC.sample, () => { seedDemo(getStore()); return inbox(); });
   ipcMain.handle(IPC.workItem, (_e, id: string) => workItem(id));
   ipcMain.handle(IPC.sendReview, (_e, draftId: string, content: ReviewDraftContent, replace?: boolean) => sendReviewDraft({ store: getStore(), forge: getCtx().forge, ...(getCtx().settings.disclosure ? { disclosure: getCtx().settings.disclosure } : {}) }, draftId, content, replace ? { replace: true } : {}));
   ipcMain.handle(IPC.discard, (_e, draftId: string) => { getStore().setDraftStatus(draftId, 'discarded'); changed(); });
@@ -658,13 +656,6 @@ app.whenReady().then(async () => {
       const result = await cleaner.removeCheckouts(requested);
       return { ok: true, ...result };
     } catch (e) { return { ok: false, error: (e as Error).message }; }
-  });
-  ipcMain.handle(IPC.reset, () => {
-    if (!isSampleOnly(getStore())) throw new Error('Refusing to reset: this store holds real work, not just sample data.');
-    store?.close(); store = undefined; ctx = undefined; watcher = undefined; dirty = true; // the service holds the old store
-    for (const suffix of ['', '-wal', '-shm']) fs.rmSync(dbPath() + suffix, { force: true });
-    seedDemo(getStore());
-    return inbox();
   });
   getCtx(); // settles any run left over from a previous session
   createWindow();

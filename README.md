@@ -35,7 +35,7 @@ npm run build -w @jidoka/app    # production build
 npm test                        # core and adapter tests
 ```
 
-With an empty store the inbox offers "Load sample data".
+With nothing in it yet, the inbox points to the first step: set up repositories in Settings, then add work.
 
 ## Installing on a Mac
 

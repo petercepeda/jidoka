@@ -3,11 +3,9 @@ import { IPC, type JidokaApi } from '../shared/api';
 
 const api: JidokaApi = {
   inbox: () => ipcRenderer.invoke(IPC.inbox),
-  loadSampleData: () => ipcRenderer.invoke(IPC.sample),
   workItem: (id) => ipcRenderer.invoke(IPC.workItem, id),
   sendReview: (draftId, content, replace) => ipcRenderer.invoke(IPC.sendReview, draftId, content, replace),
   discardDraft: (draftId) => ipcRenderer.invoke(IPC.discard, draftId),
-  resetSampleData: () => ipcRenderer.invoke(IPC.reset),
   addLink: (text) => ipcRenderer.invoke(IPC.addLink, text),
   listCandidates: (repo, kind) => ipcRenderer.invoke(IPC.listCandidates, repo, kind),
   listBacklog: (source) => ipcRenderer.invoke(IPC.listBacklog, source),
