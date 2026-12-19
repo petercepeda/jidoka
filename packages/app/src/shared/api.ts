@@ -13,6 +13,7 @@ import type { HistoryRow } from '@jidoka/core/history';
 import type { BuildPlan } from '@jidoka/core/plan';
 import type { NamedFile } from '@jidoka/core/products';
 import type { Decision, RefinementView } from '@jidoka/core/refinement';
+import type { QueueState } from '@jidoka/core/run-queue';
 
 import type { RunKind, RunStatus } from '@jidoka/core/model';
 
@@ -102,7 +103,10 @@ export interface Candidate {
   workItemId?: string;
 }
 /** One open ticket in the backlog, with its scores. */
-export interface BacklogRow extends AuditView { key: string; title: string; url?: string; type?: string; status?: string; assignee?: string; product?: string }
+export interface BacklogRow extends AuditView { key: string; title: string; url?: string; type?: string; status?: string; assignee?: string; product?: string; /** For a Jira ticket, which does not say where its code lives: the repositories it could be about. */ repos?: string[] }
+/** A ticket to refine, and the repository to read for it when the ticket does not name one. */
+export interface RefinePick { key: string; repo?: string }
+export type { QueueState };
 /** The source that stands for every product and project, or every repository when there is no Jira. */
 export const EVERYTHING = 'everything';
 export type BacklogView = { ok: true; items: BacklogRow[]; /** Epics, which hold work and are not work themselves. */ skipped: number; /** Sources whose limit was reached, so they may hold others. */ more: string[]; /** Sources that could not be read. */ failed: { label: string; error: string }[] } | { ok: false; error: string };
@@ -127,6 +131,12 @@ export interface JidokaApi {
   listCandidates(source: string, kind: Candidate['kind']): Promise<{ ok: true; items: Candidate[]; /** There are more than were fetched. */ more?: boolean } | { ok: false; error: string }>;
   /** The open tickets of one product, Jira project or configured repository, each scored. */
   listBacklog(source: string): Promise<BacklogView>;
+  /** Adds the tickets to the inbox and refines them, a couple at a time. Changes nothing in the tracker. */
+  refineTickets(picks: RefinePick[]): Promise<void>;
+  /** The tickets that batch has yet to reach, and those it could not start. */
+  refineQueue(): Promise<QueueState>;
+  /** Drops the tickets that have not started. The running ones carry on. */
+  clearRefineQueue(): Promise<void>;
   /** Adds one issue (files it) or pull request (starts a review) by number, on a configured repository. */
   addItem(repo: string, kind: 'issue' | 'pr', number: number): Promise<AddResult>;
   /** Picks up the last build where it stopped, on the same branch. */
@@ -217,4 +227,4 @@ export interface JidokaApi {
 export type JiraFields = { ok: true; fields: { id: string; name: string; likely: boolean }[] } | { ok: false; error: string };
 export interface ClonesFound { host: string; /** What ~ stands for in the paths. */ home?: string; clones: { repo: string; path: string }[]; complete: boolean; error?: string }
 
-export const IPC = { jiraFields: 'jidoka:jira-fields', findClones: 'jidoka:find-clones', inbox: 'jidoka:inbox', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', listBacklog: 'jidoka:list-backlog', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', continueBuild: 'jidoka:continue-build', startRefine: 'jidoka:start-refine', copyRefinement: 'jidoka:copy-refinement', previewTicketUpdate: 'jidoka:preview-ticket-update', updateTicket: 'jidoka:update-ticket', startSplit: 'jidoka:start-split', startSpike: 'jidoka:start-spike', editFindings: 'jidoka:edit-findings', previewComment: 'jidoka:preview-comment', postComment: 'jidoka:post-comment', copyFindings: 'jidoka:copy-findings', editPiece: 'jidoka:edit-piece', previewSplit: 'jidoka:preview-split', createSplit: 'jidoka:create-split', approvePlan: 'jidoka:approve-plan', dismissPlan: 'jidoka:dismiss-plan', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', prStatus: 'jidoka:pr-status', resolveConflicts: 'jidoka:resolve-conflicts', prChecks: 'jidoka:pr-checks', fixChecks: 'jidoka:fix-checks', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', openRun: 'jidoka:open-run', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', testJira: 'jidoka:test-jira', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', openItem: 'jidoka:open-item', watchError: 'jidoka:watch-error', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;
+export const IPC = { jiraFields: 'jidoka:jira-fields', findClones: 'jidoka:find-clones', inbox: 'jidoka:inbox', workItem: 'jidoka:work-item', sendReview: 'jidoka:send-review', discard: 'jidoka:discard', addLink: 'jidoka:add-link', listCandidates: 'jidoka:list-candidates', listBacklog: 'jidoka:list-backlog', refineTickets: 'jidoka:refine-tickets', refineQueue: 'jidoka:refine-queue', clearRefineQueue: 'jidoka:clear-refine-queue', addItem: 'jidoka:add-item', startBuild: 'jidoka:start-build', continueBuild: 'jidoka:continue-build', startRefine: 'jidoka:start-refine', copyRefinement: 'jidoka:copy-refinement', previewTicketUpdate: 'jidoka:preview-ticket-update', updateTicket: 'jidoka:update-ticket', startSplit: 'jidoka:start-split', startSpike: 'jidoka:start-spike', editFindings: 'jidoka:edit-findings', previewComment: 'jidoka:preview-comment', postComment: 'jidoka:post-comment', copyFindings: 'jidoka:copy-findings', editPiece: 'jidoka:edit-piece', previewSplit: 'jidoka:preview-split', createSplit: 'jidoka:create-split', approvePlan: 'jidoka:approve-plan', dismissPlan: 'jidoka:dismiss-plan', reviewPr: 'jidoka:review-pr', retryPr: 'jidoka:retry-pr', stopRun: 'jidoka:stop-run', listThreads: 'jidoka:list-threads', prMakeup: 'jidoka:pr-makeup', prStatus: 'jidoka:pr-status', resolveConflicts: 'jidoka:resolve-conflicts', prChecks: 'jidoka:pr-checks', fixChecks: 'jidoka:fix-checks', addressThreads: 'jidoka:address-threads', sendReplies: 'jidoka:send-replies', runActivity: 'jidoka:run-activity', openRun: 'jidoka:open-run', getSettings: 'jidoka:get-settings', saveSettings: 'jidoka:save-settings', pickFolder: 'jidoka:pick-folder', checkPath: 'jidoka:check-path', testTool: 'jidoka:test-tool', testJira: 'jidoka:test-jira', signIn: 'jidoka:sign-in', changed: 'jidoka:changed', openItem: 'jidoka:open-item', watchError: 'jidoka:watch-error', listCleanupCandidates: 'jidoka:list-cleanup-candidates', removeCheckouts: 'jidoka:remove-checkouts' } as const;

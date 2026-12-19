@@ -3,9 +3,9 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, refinementText, refinementView, previewTicketUpdate, updateTicket, createSplit, editPiece, previewSplit, splitView, editFindings, findingsText, findingsView, postComment, previewComment, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, locatePaths, namedFiles, joinSources, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, gather, PrWatcher, runNotice, buildInbox, buildToContinue, normalizeSettings, cloneRepo, githubHostOf, githubLinkHost, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Notice, type Settings, type Store, type SourceResult, type Ticket, type TicketSourceChoice, TicketRouter } from '@jidoka/core';
+import { activityLog, autoSendReplies, composition, readFixes, readPlan, readResolution, refinementText, refinementView, previewTicketUpdate, updateTicket, createSplit, editPiece, previewSplit, splitView, editFindings, findingsText, findingsView, postComment, previewComment, DEFAULT_SETTINGS, expandHome, expandPaths, GRADE_LABELS, namedPaths, productsForTicket, resolveNamedPaths, locatePaths, namedFiles, joinSources, RunQueue, RunService, auditTicket, buildRubric, isIssueItem, jiraProblems, latestActivity, parseIssueRef, parseJiraKey, parseJiraUrl, parseStream, skipContainers, SqliteStore, allowedModesFor, gather, PrWatcher, runNotice, buildInbox, buildToContinue, normalizeSettings, cloneRepo, githubHostOf, githubLinkHost, parsePullRequestRef, repliedThreads, replyDraftViews, reviewDraftViews, runHistory, sendReplyDraft, sendReviewDraft, validateSettings, type ReplyDraftContent, type ReviewDraftContent, ticketSources, type JiraSettings, type Notice, type Settings, type Store, type SourceResult, type StartResult, type Ticket, type TicketSourceChoice, TicketRouter } from '@jidoka/core';
 import { CliAgentRunner, GitHubForge, GitHubIssues, GitWorkspace, GitCheckoutCleaner, JiraTickets, TokenStore, execCommand, handedOn, httpFetch, loginPath, findClones, readTail, spawnProcess, trackedFiles } from '@jidoka/adapters';
-import { EVERYTHING, IPC, type AddResult, type Candidate, type AuditView, type BacklogRow, type BacklogView, type BuildView, type CheckoutCandidate, type JiraFields, type JiraTokenState, type RefineChanges, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
+import { EVERYTHING, IPC, type AddResult, type Candidate, type AuditView, type BacklogRow, type BacklogView, type BuildView, type CheckoutCandidate, type JiraFields, type JiraTokenState, type RefineChanges, type RefinePick, type RunLogView, type TicketView, type WorkItemView } from '../shared/api';
 
 // The installed app keeps its data where the one run from source does, so settings, history and the Jira token carry over.
 if (app.isPackaged) app.setPath('userData', path.join(app.getPath('appData'), '@jidoka', 'app'));
@@ -135,7 +135,9 @@ function getCtx(): Ctx {
     onRunEnd: (run) => {
       const item = getStore().getWorkItem(run.workItemId);
       const n = item && runNotice(run, item);
-      if (n) notify([n]);
+      // A batch is told about once, when it is over, and not once for every ticket.
+      if (n && run.kind === 'refine' && item?.ticket && refining.has(item.ticket.key)) batchNews.push(n);
+      else if (n) notify([n]);
       setTimeout(() => void watchNow(), 5_000); // a push changes the pull request; GitHub needs a moment to say so
     },
   });
@@ -144,6 +146,39 @@ function getCtx(): Ctx {
   dirty = false;
   return ctx;
 }
+
+/** The repository to read, and what the person typed, for a run that proposes something about a ticket. */
+function proposalInput(chosen?: string, changes?: RefineChanges): { error: string } | (RefineChanges & { repo?: string }) {
+  const repos = Object.keys(getCtx().settings.repos);
+  const repo = chosen ?? (repos.length === 1 ? repos[0] : undefined);
+  if (repo !== undefined && !repos.includes(String(repo))) return { error: `${String(repo)} is not one of your repositories. Add it in Settings.` };
+  const decisions = (Array.isArray(changes?.decisions) ? changes.decisions : []).map((d) => ({ question: String(d.question), choice: String(d.choice) }));
+  return { ...(repo ? { repo } : {}), decisions, ...(typeof changes?.note === 'string' ? { note: changes.note } : {}) };
+}
+
+async function refine(workItemId: string, chosen?: string, changes?: RefineChanges): Promise<StartResult> {
+  const input = proposalInput(chosen, changes);
+  if ('error' in input) return { ok: false, error: input.error };
+  const key = getStore().getWorkItem(workItemId)?.ticket?.key;
+  const gaps = key ? (await ticketView(key)).audit?.asks.map((a) => `${a.title}. ${a.asks}`) : undefined;
+  return getCtx().service.startRefine(workItemId, { ...input, ...(gaps ? { gaps } : {}) });
+}
+
+let batchNews: Notice[] = [];
+/** The tickets picked in the backlog to refine. Each is added to the inbox when its turn comes. */
+const refining = new RunQueue<RefinePick>({
+  start: async ({ key, repo }) => {
+    const [from, number] = key.split('#');
+    const added = await getCtx().service.importTicket(number ? { provider: 'github', key, url: `https://${githubHost()}/${from}/issues/${number}` } : { provider: 'jira', key });
+    if (!added.ok) return added;
+    // Refined by hand while it waited: a second proposal would replace one nobody has read.
+    const proposal = refinementView(getStore().draftsForWorkItem(added.workItemId));
+    if (proposal && !proposal.taken) return { ok: false, error: 'It already has proposed text for you to read.' };
+    return refine(added.workItemId, repo);
+  },
+  onChange: changed,
+  onIdle: () => { const news = batchNews; batchNews = []; notify(news); },
+});
 
 const RUBRIC = buildRubric().checks;
 const ticketCache = new Map<string, { at: number; view: TicketView; ticket?: Ticket }>();
@@ -178,6 +213,9 @@ async function scoreTicket(t: Ticket, files: () => Promise<RepoFiles>): Promise<
   return { audit, ...(products.length ? { product: { name: products.map((p) => p.name).join(' + '), repos } } : {}) };
 }
 
+/** Where a Jira ticket's code could live: its product's repositories, or every configured one when it is in no product. */
+const ticketRepos = (product?: { repos: string[] }) => (product?.repos.length ? [...product.repos] : Object.keys(getCtx().settings.repos)).sort();
+
 /** The open tickets of one product, Jira project or configured repository, or of all of them, scored. */
 async function listBacklog(id: string): Promise<BacklogView> {
   const c = getCtx();
@@ -191,7 +229,7 @@ async function listBacklog(id: string): Promise<BacklogView> {
     const { kept } = skipContainers(all);
     const items = await Promise.all(kept.map(async (t): Promise<BacklogRow> => {
       const { audit, product } = await scoreTicket(t, () => (files ??= repoFiles()));
-      return { key: t.key, title: t.title, ...audit, ...(t.url ? { url: t.url } : {}), ...(t.typeLabel ? { type: t.typeLabel } : {}), ...(t.status ? { status: t.status } : {}), ...(t.assignee ? { assignee: t.assignee } : {}), ...(product ? { product: product.name } : {}) };
+      return { key: t.key, title: t.title, ...audit, ...(t.url ? { url: t.url } : {}), ...(t.typeLabel ? { type: t.typeLabel } : {}), ...(t.status ? { status: t.status } : {}), ...(t.assignee ? { assignee: t.assignee } : {}), ...(product ? { product: product.name } : {}), ...(t.key.includes('#') ? {} : { repos: ticketRepos(product) }) };
     }));
     return { label: source.label, items, skipped: all.filter((t) => !kept.includes(t)).map((t) => t.key), more: all.length >= 100 };
   };
@@ -243,7 +281,7 @@ async function workItem(id: string): Promise<WorkItemView | undefined> {
   const live = st.runsForWorkItem(id).filter((r) => r.status === 'running').pop();
   const ticket = item?.ticket && isIssueItem(item) ? await ticketView(item.ticket.key) : undefined;
   const lastRepo = st.runsForWorkItem(id).filter((r) => ['implement', 'refine', 'decompose', 'spike'].includes(r.kind) && r.repo).pop()?.repo;
-  const buildRepos = item?.ticket?.provider === 'jira' ? { options: (ticket?.product?.repos.length ? [...ticket.product.repos] : Object.keys(getCtx().settings.repos)).sort(), ...(lastRepo ? { last: lastRepo } : {}) } : undefined;
+  const buildRepos = item?.ticket?.provider === 'jira' ? { options: ticketRepos(ticket?.product), ...(lastRepo ? { last: lastRepo } : {}) } : undefined;
   const proposal = refinementView(st.draftsForWorkItem(id));
   // Scored the same way as the ticket itself, so "better" is counted and not claimed (E1).
   const source = proposal && item?.ticket ? ticketCache.get(item.ticket.key)?.ticket : undefined;
@@ -392,22 +430,16 @@ app.whenReady().then(async () => {
     const r = await getCtx().service.startBuild(String(workItemId), repo ? { repo } : {});
     return r.ok ? { ok: true, notes: r.notes } : { ok: false, error: r.error };
   });
-  /** The repository to read, and what the person typed, for a run that proposes something about a ticket. */
-  const proposalInput = (chosen?: string, changes?: RefineChanges) => {
-    const repos = Object.keys(getCtx().settings.repos);
-    const repo = chosen ?? (repos.length === 1 ? repos[0] : undefined);
-    if (repo !== undefined && !repos.includes(String(repo))) return { error: `${String(repo)} is not one of your repositories. Add it in Settings.` };
-    const decisions = (Array.isArray(changes?.decisions) ? changes.decisions : []).map((d) => ({ question: String(d.question), choice: String(d.choice) }));
-    return { ...(repo ? { repo } : {}), decisions, ...(typeof changes?.note === 'string' ? { note: changes.note } : {}) };
-  };
   ipcMain.handle(IPC.startRefine, async (_e, workItemId: string, chosen?: string, changes?: RefineChanges) => {
-    const input = proposalInput(chosen, changes);
-    if ('error' in input) return { ok: false, error: input.error };
-    const key = getStore().getWorkItem(String(workItemId))?.ticket?.key;
-    const gaps = key ? (await ticketView(key)).audit?.asks.map((a) => `${a.title}. ${a.asks}`) : undefined;
-    const r = await getCtx().service.startRefine(String(workItemId), { ...input, ...(gaps ? { gaps } : {}) });
+    const r = await refine(String(workItemId), chosen, changes);
     return r.ok ? { ok: true, notes: r.notes } : { ok: false, error: r.error };
   });
+  ipcMain.handle(IPC.refineTickets, (_e, picks: RefinePick[]) => {
+    const list = (Array.isArray(picks) ? picks : []).map((p) => ({ key: String(p?.key ?? ''), ...(p?.repo ? { repo: String(p.repo) } : {}) }));
+    refining.add(list.filter((p) => /^[\w.-]+\/[\w.-]+#\d+$/.test(p.key) || parseJiraKey(p.key) === p.key));
+  });
+  ipcMain.handle(IPC.refineQueue, () => refining.state());
+  ipcMain.handle(IPC.clearRefineQueue, () => refining.clear());
   ipcMain.handle(IPC.startSpike, async (_e, workItemId: string, chosen?: string, changes?: RefineChanges) => {
     const input = proposalInput(chosen, changes);
     if ('error' in input) return { ok: false, error: input.error };
@@ -680,4 +712,4 @@ app.whenReady().then(async () => {
   app.on('browser-window-focus', () => { if (Date.now() - lastWatch > 30_000) void watchNow(); });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
-app.on('window-all-closed', () => { ctx?.service.stopAll(); store?.close(); if (process.platform !== 'darwin') app.quit(); });
+app.on('window-all-closed', () => { refining.clear(); ctx?.service.stopAll(); store?.close(); if (process.platform !== 'darwin') app.quit(); });
